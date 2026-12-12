@@ -1,80 +1,57 @@
 use crate::stations::error::LocateStationError;
-use crate::types::frequency::{Frequency, RequiredData};
-use crate::types::station::YearRange;
-use crate::types::station::{DateRange, Station};
-use async_compression::tokio::bufread::GzipDecoder;
-use chrono::{Datelike, NaiveDate};
-use futures_util::TryStreamExt;
+use crate::types::station::Station;
 use haversine::{distance, Location as HaversineLocation, Units};
-use ordered_float::OrderedFloat;
+use polars::prelude::*;
 use reqwest::Client;
 use rstar::RTree;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use std::fs::remove_file;
-use std::io::Write;
-use std::io::{self};
+use std::io::{self, Write};
 use std::path::Path;
-use tokio::io::{AsyncReadExt, BufReader};
-use tokio_util::io::StreamReader;
+use std::time::{Duration, SystemTime};
+use tokio::task;
 
-const DATA_URL: &str = "https://bulk.meteostat.net/v2/stations/lite.json.gz";
-pub const RKYV_CACHE_FILE_NAME: &str = "stations_lite.rkyv";
+const DATA_URL: &str = "https://data.meteostat.net/stations.parquet";
+pub const RKYV_CACHE_FILE_NAME: &str = "stations.rkyv";
+const CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone)]
 pub struct StationLocator {
     rtree: RTree<Station>,
 }
 
-// Helper struct for BinaryHeap ordering
-struct StationCandidate<'a> {
-    distance_km: OrderedFloat<f64>,
-    station: &'a Station,
-}
-// Manual implementations (only compare distance)
-impl PartialEq for StationCandidate<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.distance_km == other.distance_km
-    }
-}
-impl Eq for StationCandidate<'_> {}
-impl PartialOrd for StationCandidate<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for StationCandidate<'_> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.distance_km.cmp(&other.distance_km)
-    }
-}
-
 impl StationLocator {
     pub async fn new(cache_dir: &Path) -> Result<Self, LocateStationError> {
         let cache_file = cache_dir.join(RKYV_CACHE_FILE_NAME);
 
-        let stations: Vec<Station>;
-
-        if cache_file.exists() {
-            let path_clone = cache_file.clone();
-            stations = tokio::task::spawn_blocking(move || Self::get_cached_stations(&path_clone))
-                .await??;
+        let stations = if is_fresh(&cache_file) {
+            let path = cache_file.clone();
+            match task::spawn_blocking(move || Self::get_cached_stations(&path)).await? {
+                Ok(stations) => stations,
+                Err(_) => {
+                    let _ = remove_file(&cache_file);
+                    Self::fetch_and_cache(&cache_file).await?
+                }
+            }
         } else {
-            stations = Self::fetch_stations().await?;
-            Self::cache_stations(stations.clone(), &cache_file).await?;
-        }
+            Self::fetch_and_cache(&cache_file).await?
+        };
 
         let rtree = RTree::bulk_load(stations);
         Ok(Self { rtree })
     }
 
-    // --- Caching and Fetching methods ---
+    async fn fetch_and_cache(cache_file: &Path) -> Result<Vec<Station>, LocateStationError> {
+        let stations = Self::fetch_stations().await?;
+        Self::cache_stations(&stations, cache_file).await?;
+        Ok(stations)
+    }
+
     fn get_cached_stations(cache_path: &Path) -> Result<Vec<Station>, LocateStationError> {
         let bytes = std::fs::read(cache_path)
             .map_err(|e| LocateStationError::CacheRead(cache_path.to_path_buf(), e))?;
-        let decoded_stations = rkyv::from_bytes::<Vec<Station>, rkyv::rancor::Error>(&bytes)
-            .map_err(|e| LocateStationError::CacheDecode(cache_path.to_path_buf(), e))?;
-        Ok(decoded_stations)
+        rkyv::from_bytes::<Vec<Station>, rkyv::rancor::Error>(&bytes)
+            .map_err(|e| LocateStationError::CacheDecode(cache_path.to_path_buf(), e))
     }
 
     async fn fetch_stations() -> Result<Vec<Station>, LocateStationError> {
@@ -95,45 +72,50 @@ impl StationLocator {
                     })
                 } else {
                     Err(LocateStationError::NetworkRequest(DATA_URL.to_string(), e))
-                }
+                };
             }
         };
-        let stream = response.bytes_stream().map_err(io::Error::other);
-        let stream_reader = StreamReader::new(stream);
-        let gzip_decoder = GzipDecoder::new(BufReader::new(stream_reader));
-        let mut decoder_reader = BufReader::new(gzip_decoder);
-        let mut decompressed_json = Vec::with_capacity(20_000_000);
-        decoder_reader.read_to_end(&mut decompressed_json).await?;
-        let stations = tokio::task::spawn_blocking(move || {
-            serde_json::from_slice::<Vec<Station>>(&decompressed_json)
-                .map_err(LocateStationError::from)
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| LocateStationError::NetworkRequest(DATA_URL.to_string(), e))?;
+
+        let stations = task::spawn_blocking(move || {
+            let mut temp = tempfile::NamedTempFile::new().map_err(LocateStationError::DownloadIo)?;
+            temp.write_all(&bytes)
+                .map_err(LocateStationError::DownloadIo)?;
+            temp.flush().map_err(LocateStationError::DownloadIo)?;
+
+            let pl_path = PlRefPath::try_from_path(temp.path())?;
+            let df = LazyFrame::scan_parquet(pl_path, ScanArgsParquet::default())?
+                .select(station_columns())
+                .collect()?;
+            stations_from_dataframe(&df)
         })
         .await??;
+
         Ok(stations)
     }
 
     async fn cache_stations(
-        stations: Vec<Station>,
+        stations: &[Station],
         cache_path: &Path,
     ) -> Result<(), LocateStationError> {
-        let rkyv_data = tokio::task::spawn_blocking({
-            move || {
-                rkyv::to_bytes::<rkyv::rancor::Error>(&stations)
-                    .map_err(LocateStationError::CacheEncode)
-            }
+        let stations = stations.to_vec();
+        let rkyv_data = task::spawn_blocking(move || {
+            rkyv::to_bytes::<rkyv::rancor::Error>(&stations)
+                .map_err(LocateStationError::CacheEncode)
         })
         .await??;
+
         let path_buf = cache_path.to_path_buf();
-        tokio::task::spawn_blocking(move || {
+        task::spawn_blocking(move || {
             let parent = path_buf.parent().ok_or_else(|| {
                 LocateStationError::CacheWrite(
                     path_buf.clone(),
                     io::Error::new(io::ErrorKind::NotFound, "No parent directory"),
                 )
             })?;
-            if path_buf.exists() {
-                return Ok::<(), LocateStationError>(());
-            }
             let mut temp_file = tempfile::NamedTempFile::new_in(parent)
                 .map_err(|e| LocateStationError::CacheWrite(path_buf.clone(), e))?;
             temp_file
@@ -142,15 +124,9 @@ impl StationLocator {
             temp_file
                 .flush()
                 .map_err(|e| LocateStationError::CacheWrite(path_buf.clone(), e))?;
-            if path_buf.exists() {
-                return Ok::<(), LocateStationError>(());
-            }
-            if let Err(err) = temp_file.persist(&path_buf) {
-                if path_buf.exists() {
-                    return Ok::<(), LocateStationError>(());
-                }
-                return Err(LocateStationError::CacheWrite(path_buf.clone(), err.error));
-            }
+            temp_file
+                .persist(&path_buf)
+                .map_err(|e| LocateStationError::CacheWrite(path_buf.clone(), e.error))?;
             Ok::<(), LocateStationError>(())
         })
         .await??;
@@ -158,7 +134,7 @@ impl StationLocator {
         Ok(())
     }
 
-    /// Clears the cache and rebuilds the rtree from fresh data
+    /// Clears the cache and rebuilds the rtree from fresh data.
     pub async fn rebuild_cache(&mut self, cache_dir: &Path) -> Result<(), LocateStationError> {
         let cache_file = cache_dir.join(RKYV_CACHE_FILE_NAME);
         if cache_file.exists() {
@@ -166,276 +142,117 @@ impl StationLocator {
                 .map_err(|e| LocateStationError::CacheWrite(cache_file.clone(), e))?;
         }
         let stations = Self::fetch_stations().await?;
-        Self::cache_stations(stations.clone(), &cache_file).await?;
+        Self::cache_stations(&stations, &cache_file).await?;
         self.rtree = RTree::bulk_load(stations);
         Ok(())
     }
 
-    // --- End Caching/Fetching ---
-
-    /// Finds up to N nearest stations matching the criteria. Uses a fast path for simple
-    /// proximity queries and a heap-based approach with heuristic limits for filtered queries.
+    /// Finds up to `n_results` nearest stations within `max_distance_km`.
     pub fn query(
         &self,
         latitude: f64,
         longitude: f64,
         n_results: usize,
         max_distance_km: f64,
-        frequency: Option<Frequency>,
-        required_data: Option<RequiredData>,
     ) -> Vec<(Station, f64)> {
         if n_results == 0 {
             return vec![];
         }
 
-        // --- Fast path: If no inventory filters are applied, use a simpler, faster method ---
-        if frequency.is_none() {
-            // required_date is ignored if frequency is None by station_meets_criteria,
-            // so we can reliably use the fast path here.
-            return self.fast_proximity_query(latitude, longitude, n_results, max_distance_km);
-        }
-
-        // --- Filtered path: Use heap ---
-        self.filtered_heap_query(
-            latitude,
-            longitude,
-            n_results,
-            max_distance_km,
-            frequency.unwrap(),
-            required_data,
-        )
-    }
-
-    /// Optimized query for finding nearest stations without inventory filters.
-    /// Limits R-tree iteration and performs fewer Haversine calculations.
-    fn fast_proximity_query(
-        &self,
-        latitude: f64,
-        longitude: f64,
-        n_results: usize,
-        max_distance_km: f64,
-    ) -> Vec<(Station, f64)> {
-        let query_point_rtree = [latitude, longitude];
-
-        // Heuristic limit: Take slightly more than needed to account for distance filtering
-        // and Haversine vs R-tree distance differences.
-        let candidate_limit = (n_results * 2).max(20); // Check at least 20 or 2x n_results
+        let query_point = [latitude, longitude];
+        // Heuristic: check a few more candidates than needed to absorb the
+        // difference between R-tree and Haversine distance and the radius cut.
+        let candidate_limit = (n_results * 2).max(20);
 
         let mut stations_with_dist: Vec<(Station, f64)> = self
             .rtree
-            .nearest_neighbor_iter(query_point_rtree)
+            .nearest_neighbor_iter(query_point)
             .take(candidate_limit)
             .filter_map(|station| {
-                // Use filter_map for combined Haversine calc + distance filter
-                let station_loc = HaversineLocation {
-                    latitude: station.location.latitude,
-                    longitude: station.location.longitude,
-                };
                 let dist_km = distance(
                     HaversineLocation {
                         latitude,
                         longitude,
                     },
-                    station_loc,
+                    HaversineLocation {
+                        latitude: station.latitude,
+                        longitude: station.longitude,
+                    },
                     Units::Kilometers,
                 );
-
-                if dist_km <= max_distance_km {
-                    Some((station.to_owned(), dist_km))
-                } else {
-                    None
-                }
+                (dist_km <= max_distance_km).then(|| (station.clone(), dist_km))
             })
             .collect();
 
-        // Sort only the candidates that passed the distance filter
         stations_with_dist.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-
-        // Return the top N results
         stations_with_dist.truncate(n_results);
         stations_with_dist
     }
-
-    /// Query using `BinaryHeap` for filtering.
-    fn filtered_heap_query(
-        &self,
-        latitude: f64,
-        longitude: f64,
-        n_results: usize,
-        max_distance_km: f64,
-        frequency: Frequency,
-        required_date: Option<RequiredData>,
-    ) -> Vec<(Station, f64)> {
-        let query_point_rtree = [latitude, longitude];
-        let mut heap: BinaryHeap<StationCandidate<'_>> = BinaryHeap::with_capacity(n_results);
-
-        // Heuristic limit for filtered queries. Might need tuning.
-        // A larger iteration_limit increases chance of correctness but potentially slows down.
-        let iteration_limit = n_results + 3;
-        let mut items_checked = 0;
-
-        for station in self.rtree.nearest_neighbor_iter(query_point_rtree) {
-            items_checked += 1;
-
-            // --- Check inventory criteria (relatively cheap) ---
-            if !Self::station_meets_criteria(station, Some(frequency), required_date.as_ref()) {
-                continue;
-            }
-
-            // --- Calculate Haversine distance (more expensive) ---
-            let station_loc = HaversineLocation {
-                latitude: station.location.latitude,
-                longitude: station.location.longitude,
-            };
-            let dist_km = distance(
-                HaversineLocation {
-                    latitude,
-                    longitude,
-                },
-                station_loc,
-                Units::Kilometers,
-            );
-
-            // --- Check max distance ---
-            if dist_km > max_distance_km * 2.0 {
-                // It's Joever.
-                break;
-            }
-            if dist_km > max_distance_km {
-                // Slight chance one of the next stations will be within range.
-                continue;
-            }
-
-            let current_candidate = StationCandidate {
-                distance_km: OrderedFloat(dist_km),
-                station,
-            };
-
-            if heap.len() < n_results {
-                heap.push(current_candidate);
-            } else {
-                // unwrap safe: heap is full (len >= n_results >= 1)
-                let worst_candidate_distance = heap.peek().unwrap().distance_km;
-                if current_candidate.distance_km < worst_candidate_distance {
-                    heap.pop(); // Remove element with largest distance
-                    heap.push(current_candidate); // Add the better one
-                }
-            }
-
-            // Heuristic Early Exit Check ---
-            // If we have checked enough items and the heap is full,
-            // assume we are unlikely to find a better candidate later.
-            // This is the key performance optimization for filtered queries.
-            if items_checked >= iteration_limit && heap.len() == n_results {
-                break;
-            }
-        } // End R-tree iteration
-
-        // --- Extract results from the heap ---
-        let results: Vec<(Station, f64)> = heap
-            .into_sorted_vec() // Sorts ascending by distance (based on Ord impl)
-            .into_iter()
-            .map(|c| (c.station.to_owned(), c.distance_km.into_inner()))
-            .collect();
-
-        results
-    }
-
-    // --- Inventory check helpers ---
-    fn station_meets_criteria(
-        station: &Station,
-        frequency: Option<Frequency>,
-        required_date: Option<&RequiredData>,
-    ) -> bool {
-        let Some(freq) = frequency else { return true };
-        let req_date = required_date.unwrap_or(&RequiredData::Any);
-        match freq {
-            Frequency::Daily => {
-                Self::check_date_range_inventory(&station.inventory.daily, req_date)
-            }
-            Frequency::Hourly => {
-                Self::check_date_range_inventory(&station.inventory.hourly, req_date)
-            }
-            Frequency::Monthly => {
-                Self::check_year_range_inventory(&station.inventory.monthly, req_date)
-            }
-            Frequency::Climate => {
-                Self::check_year_range_inventory(&station.inventory.normals, req_date)
-            }
-        }
-    }
-    fn check_date_range_inventory(
-        inventory_range: &DateRange,
-        required_date: &RequiredData,
-    ) -> bool {
-        let (Some(inv_start), Some(inv_end)) = (inventory_range.start, inventory_range.end) else {
-            return false;
-        };
-        match required_date {
-            RequiredData::Any => true,
-            RequiredData::SpecificDate(req) => inv_start <= *req && *req <= inv_end,
-            RequiredData::DateRange {
-                start: req_s,
-                end: req_e,
-            } => inv_start <= *req_s && inv_end >= *req_e,
-            RequiredData::FullYear(year) => {
-                let Some(req_start) = NaiveDate::from_ymd_opt(*year, 1, 1) else {
-                    return false;
-                };
-                let Some(req_end) = NaiveDate::from_ymd_opt(*year, 12, 31) else {
-                    return false;
-                };
-                inv_start <= req_start && inv_end >= req_end
-            }
-        }
-    }
-    fn check_year_range_inventory(
-        inventory_range: &YearRange,
-        required_date: &RequiredData,
-    ) -> bool {
-        let (Some(inv_start_y), Some(inv_end_y)) = (inventory_range.start, inventory_range.end)
-        else {
-            return false;
-        };
-        match required_date {
-            RequiredData::Any => true,
-            RequiredData::SpecificDate(req) => {
-                let req_y = req.year();
-                inv_start_y <= req_y && req_y <= inv_end_y
-            }
-            RequiredData::DateRange {
-                start: req_s,
-                end: req_e,
-            } => {
-                let req_start_y = req_s.year();
-                let req_end_y = req_e.year();
-                inv_start_y <= req_start_y && inv_end_y >= req_end_y
-            }
-            RequiredData::FullYear(year) => {
-                let req_y = *year;
-                inv_start_y <= req_y && req_y <= inv_end_y
-            }
-        }
-    }
 }
 
-// --- Tests Module ---
+fn is_fresh(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age < CACHE_MAX_AGE)
+}
+
+fn station_columns() -> Vec<Expr> {
+    vec![
+        col("id").cast(DataType::String),
+        col("name").cast(DataType::String),
+        col("country").cast(DataType::String),
+        col("region").cast(DataType::String),
+        col("latitude").cast(DataType::Float64),
+        col("longitude").cast(DataType::Float64),
+        col("elevation").cast(DataType::Int32),
+        col("timezone").cast(DataType::String),
+    ]
+}
+
+fn stations_from_dataframe(df: &DataFrame) -> Result<Vec<Station>, LocateStationError> {
+    let id = df.column("id")?.str()?;
+    let name = df.column("name")?.str()?;
+    let country = df.column("country")?.str()?;
+    let region = df.column("region")?.str()?;
+    let latitude = df.column("latitude")?.f64()?;
+    let longitude = df.column("longitude")?.f64()?;
+    let elevation = df.column("elevation")?.i32()?;
+    let timezone = df.column("timezone")?.str()?;
+
+    let mut stations = Vec::with_capacity(df.height());
+    for i in 0..df.height() {
+        let (Some(id), Some(name), Some(latitude), Some(longitude)) =
+            (id.get(i), name.get(i), latitude.get(i), longitude.get(i))
+        else {
+            continue;
+        };
+        stations.push(Station {
+            id: id.to_string(),
+            name: name.to_string(),
+            country: country.get(i).map(str::to_string),
+            region: region.get(i).map(str::to_string),
+            latitude,
+            longitude,
+            elevation: elevation.get(i),
+            timezone: timezone.get(i).map(str::to_string),
+        });
+    }
+    Ok(stations)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::frequency::{Frequency, RequiredData};
-    use crate::types::station::Station;
     use crate::utils::get_cache_dir;
-    use chrono::{Datelike, NaiveDate};
 
     async fn get_locator() -> Result<StationLocator, LocateStationError> {
         let cache_path = get_cache_dir().expect("Failed to get cache dir for tests");
         tokio::fs::create_dir_all(&cache_path)
             .await
             .expect("Failed to create cache dir");
-        Ok(StationLocator::new(&cache_path)
-            .await
-            .expect("Failed to initialize StationLocator"))
+        StationLocator::new(&cache_path).await
     }
 
     fn validate_results(results: &[(Station, f64)], expected_max_len: usize, max_distance_km: f64) {
@@ -467,180 +284,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dataframe_converts_to_stations() {
+        let df = df!(
+            "id" => ["10637"],
+            "name" => ["Frankfurt"],
+            "country" => [Some("DE")],
+            "region" => [None::<&str>],
+            "latitude" => [50.038],
+            "longitude" => [8.559],
+            "elevation" => [Some(111i32)],
+            "timezone" => [Some("Europe/Berlin")],
+        )
+        .unwrap();
+
+        let stations = stations_from_dataframe(&df).unwrap();
+        assert_eq!(stations.len(), 1);
+        let station = &stations[0];
+        assert_eq!(station.id, "10637");
+        assert_eq!(station.name, "Frankfurt");
+        assert_eq!(station.country.as_deref(), Some("DE"));
+        assert_eq!(station.region, None);
+        assert_eq!(station.latitude, 50.038);
+        assert_eq!(station.longitude, 8.559);
+        assert_eq!(station.elevation, Some(111));
+        assert_eq!(station.timezone.as_deref(), Some("Europe/Berlin"));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn test_basic_query_no_filters() -> Result<(), LocateStationError> {
         let locator = get_locator().await?;
-        let lat = 40.7128;
-        let lon = -74.0060;
-        let n = 5;
-        let max_d = 100.0;
-        let results = locator.query(lat, lon, n, max_d, None, None);
-        println!(
-            "Basic Query (NYC): Found {} results (max {}) within {} km",
-            results.len(),
-            n,
-            max_d
-        );
-        validate_results(&results, n, max_d);
+        let results = locator.query(40.7128, -74.0060, 5, 100.0);
+        validate_results(&results, 5, 100.0);
         Ok(())
     }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_query_with_frequency_any_date() -> Result<(), LocateStationError> {
+    async fn test_query_berlin() -> Result<(), LocateStationError> {
         let locator = get_locator().await?;
-        let lat = 52.5200;
-        let lon = 13.4050;
-        let n = 3;
-        let max_d = 150.0;
-        let freq = Some(Frequency::Daily);
-        let req_date = Some(RequiredData::Any);
-        let results = locator.query(lat, lon, n, max_d, freq, req_date);
-        println!(
-            "Frequency Query (Berlin, Daily, Any): Found {} results (max {}) within {} km",
-            results.len(),
-            n,
-            max_d
-        );
-        validate_results(&results, n, max_d);
-        for (s, _) in &results {
-            assert!(s.inventory.daily.start.is_some());
-        }
+        let results = locator.query(52.5200, 13.4050, 3, 150.0);
+        validate_results(&results, 3, 150.0);
+        assert!(!results.is_empty());
         Ok(())
     }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_query_with_frequency_specific_date() -> Result<(), LocateStationError> {
-        let locator = get_locator().await?;
-        let lat = 34.0522;
-        let lon = -118.2437;
-        let n = 4;
-        let max_d = 200.0;
-        let freq = Some(Frequency::Hourly);
-        let specific_date = NaiveDate::from_ymd_opt(2022, 1, 15).unwrap();
-        let req_date = Some(RequiredData::SpecificDate(specific_date));
-        let results = locator.query(lat, lon, n, max_d, freq, req_date);
-        println!(
-            "Frequency+Date Query (LA, Hourly, {}): Found {} results (max {}) within {} km",
-            specific_date,
-            results.len(),
-            n,
-            max_d
-        );
-        validate_results(&results, n, max_d);
-        for (s, _) in &results {
-            let inv = &s.inventory.hourly;
-            assert!(
-                inv.start.is_some_and(|st| st <= specific_date)
-                    && inv.end.is_some_and(|en| en >= specific_date)
-            );
-        }
-        Ok(())
-    }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_query_with_frequency_date_range_complete_containment(
-    ) -> Result<(), LocateStationError> {
-        let locator = get_locator().await?;
-        let lat = 48.8566;
-        let lon = 2.3522;
-        let n = 2;
-        let max_d = 100.0;
-        let freq = Some(Frequency::Monthly);
-        let start_date = NaiveDate::from_ymd_opt(2010, 1, 1).unwrap();
-        let end_date = NaiveDate::from_ymd_opt(2019, 12, 31).unwrap();
-        let req_date = Some(RequiredData::DateRange {
-            start: start_date,
-            end: end_date,
-        });
-        let results = locator.query(lat, lon, n, max_d, freq, req_date);
-        println!(
-            "Frequency+Range Query (Paris, Monthly, {}-{}): Found {} results (max {}) within {} km",
-            start_date.year(),
-            end_date.year(),
-            results.len(),
-            n,
-            max_d
-        );
-        validate_results(&results, n, max_d);
-        for (s, _) in &results {
-            let inv = &s.inventory.monthly;
-            assert!(
-                inv.start.is_some_and(|sy| sy <= start_date.year())
-                    && inv.end.is_some_and(|ey| ey >= end_date.year())
-            );
-        }
-        Ok(())
-    }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_query_climate_data() -> Result<(), LocateStationError> {
-        let locator = get_locator().await?;
-        let lat = -33.8688;
-        let lon = 151.2093;
-        let n = 5;
-        let max_d = 300.0;
-        let freq = Some(Frequency::Climate);
-        let req_date = Some(RequiredData::Any);
-        let results = locator.query(lat, lon, n, max_d, freq, req_date);
-        println!(
-            "Climate Query (Sydney, Any): Found {} results (max {}) within {} km",
-            results.len(),
-            n,
-            max_d
-        );
-        validate_results(&results, n, max_d);
-        Ok(())
-    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn test_query_no_results_tight_radius() -> Result<(), LocateStationError> {
         let locator = get_locator().await?;
-        let lat = 0.0;
-        let lon = 0.0;
-        let n = 5;
-        let max_d = 1.0;
-        let results = locator.query(lat, lon, n, max_d, None, None);
-        println!(
-            "No Results Query (0,0): Found {} results (max {}) within {} km",
-            results.len(),
-            n,
-            max_d
-        );
-        validate_results(&results, n, max_d);
+        let results = locator.query(0.0, 0.0, 5, 1.0);
+        validate_results(&results, 5, 1.0);
         assert!(results.is_empty());
         Ok(())
     }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn test_query_n_results_zero() -> Result<(), LocateStationError> {
         let locator = get_locator().await?;
-        let lat = 40.7128;
-        let lon = -74.0060;
-        let n = 0;
-        let max_d = 500.0;
-        let results = locator.query(lat, lon, n, max_d, None, None);
-        println!(
-            "Zero Results Query (NYC): Found {} results (max {}) within {} km",
-            results.len(),
-            n,
-            max_d
-        );
+        let results = locator.query(40.7128, -74.0060, 0, 500.0);
         assert!(results.is_empty());
-        Ok(())
-    }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_query_specific_date_outside_range() -> Result<(), LocateStationError> {
-        let locator = get_locator().await?;
-        let lat = 51.5074;
-        let lon = 0.1278;
-        let n = 5;
-        let max_d = 100.0;
-        let freq = Some(Frequency::Daily);
-        let specific_date = NaiveDate::from_ymd_opt(2099, 12, 31).unwrap();
-        let req_date = Some(RequiredData::SpecificDate(specific_date));
-        let results = locator.query(lat, lon, n, max_d, freq, req_date);
-        println!(
-            "Date Outside Range Query (London, Daily, {}): Found {} results (max {}) within {} km",
-            specific_date,
-            results.len(),
-            n,
-            max_d
-        );
-        validate_results(&results, n, max_d);
         Ok(())
     }
 }
