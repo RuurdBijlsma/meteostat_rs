@@ -29,6 +29,38 @@ impl WeatherDataLoader {
         }
     }
 
+    /// Returns the v2 download URL for one station/frequency/year.
+    fn url(frequency: Frequency, station: &str, year: Option<i32>) -> String {
+        match frequency {
+            Frequency::Hourly | Frequency::Daily => format!(
+                "https://data.meteostat.net/{}/{}/{}.csv.gz",
+                frequency,
+                year.expect("year required for hourly/daily"),
+                station
+            ),
+            Frequency::Monthly => {
+                format!("https://data.meteostat.net/monthly/{station}.csv.gz")
+            }
+            // Climate is removed in task 9; keep the match exhaustive until then.
+            Frequency::Climate => unreachable!("climate normals are no longer supported"),
+        }
+    }
+
+    /// Returns the parquet cache file name for one station/frequency/year.
+    fn cache_file(frequency: Frequency, station: &str, year: Option<i32>) -> String {
+        match frequency {
+            Frequency::Hourly | Frequency::Daily => format!(
+                "{}-{}-{}.parquet",
+                frequency,
+                station,
+                year.expect("year required for hourly/daily")
+            ),
+            Frequency::Monthly => format!("monthly-{station}.parquet"),
+            // Climate is removed in task 9; keep the match exhaustive until then.
+            Frequency::Climate => unreachable!("climate normals are no longer supported"),
+        }
+    }
+
     /// Gets the last modification time of the cached Parquet file for a given
     /// station and frequency.
     ///
@@ -49,8 +81,9 @@ impl WeatherDataLoader {
         &self,
         station: &str,
         frequency: Frequency,
+        year: Option<i32>,
     ) -> Result<Option<DateTime<Utc>>, WeatherDataError> {
-        let cache_filename = format!("{}{}.parquet", frequency.cache_file_prefix(), station);
+        let cache_filename = Self::cache_file(frequency, station, year);
         let parquet_path = self.cache_dir.join(&cache_filename);
 
         match fs::metadata(&parquet_path).await {
@@ -83,14 +116,15 @@ impl WeatherDataLoader {
         &self,
         data_type: Frequency,
         station: &str,
+        year: Option<i32>,
     ) -> Result<LazyFrame, WeatherDataError> {
-        let cache_filename = format!("{}{}.parquet", data_type.cache_file_prefix(), station);
+        let cache_filename = Self::cache_file(data_type, station, year);
         let parquet_path = self.cache_dir.join(&cache_filename);
 
         if fs::metadata(&parquet_path).await.is_err() {
             let station_id = station.to_string();
 
-            let raw_bytes = self.download(data_type, &station_id).await?;
+            let raw_bytes = self.download(data_type, &station_id, year).await?;
             let df = Self::csv_to_dataframe(raw_bytes, &station_id, data_type).await?;
 
             fs::create_dir_all(&self.cache_dir)
@@ -113,12 +147,9 @@ impl WeatherDataLoader {
         &self,
         data_type: Frequency,
         station: &str,
+        year: Option<i32>,
     ) -> Result<Vec<u8>, WeatherDataError> {
-        let url = format!(
-            "https://bulk.meteostat.net/v2/{}/{}.csv.gz",
-            data_type.path_segment(),
-            station
-        );
+        let url = Self::url(data_type, station, year);
 
         let response = self
             .download_client
@@ -340,5 +371,42 @@ impl WeatherDataLoader {
         })
         .await??;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_targets_per_year_endpoints() {
+        assert_eq!(
+            WeatherDataLoader::url(Frequency::Hourly, "10637", Some(2023)),
+            "https://data.meteostat.net/hourly/2023/10637.csv.gz"
+        );
+        assert_eq!(
+            WeatherDataLoader::url(Frequency::Daily, "10637", Some(2023)),
+            "https://data.meteostat.net/daily/2023/10637.csv.gz"
+        );
+        assert_eq!(
+            WeatherDataLoader::url(Frequency::Monthly, "10637", None),
+            "https://data.meteostat.net/monthly/10637.csv.gz"
+        );
+    }
+
+    #[test]
+    fn cache_file_includes_year_for_hourly_and_daily() {
+        assert_eq!(
+            WeatherDataLoader::cache_file(Frequency::Hourly, "10637", Some(2023)),
+            "hourly-10637-2023.parquet"
+        );
+        assert_eq!(
+            WeatherDataLoader::cache_file(Frequency::Daily, "10637", Some(2023)),
+            "daily-10637-2023.parquet"
+        );
+        assert_eq!(
+            WeatherDataLoader::cache_file(Frequency::Monthly, "10637", None),
+            "monthly-10637.parquet"
+        );
     }
 }
