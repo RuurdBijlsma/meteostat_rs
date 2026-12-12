@@ -21,10 +21,12 @@ pub struct Monthly {
     pub minimum_temperature: Option<f64>, // tmin
     /// Average maximum air temperature in Celsius.
     pub maximum_temperature: Option<f64>, // tmax
+    /// Absolute minimum air temperature in Celsius.
+    pub absolute_min_temperature: Option<f64>, // txmn
+    /// Absolute maximum air temperature in Celsius.
+    pub absolute_max_temperature: Option<f64>, // txmx
     /// Total precipitation amount in mm.
     pub precipitation: Option<f64>, // prcp
-    /// Average wind speed in km/h.
-    pub wind_speed: Option<f64>, // wspd
     /// Average sea-level air pressure in hPa.
     pub pressure: Option<f64>, // pres
     /// Total sunshine duration in minutes.
@@ -375,8 +377,9 @@ impl MonthlyLazyFrame {
         let tavg_series = df.column("tavg")?;
         let tmin_series = df.column("tmin")?;
         let tmax_series = df.column("tmax")?;
+        let txmn_series = df.column("txmn")?;
+        let txmx_series = df.column("txmx")?;
         let prcp_series = df.column("prcp")?;
-        let wspd_series = df.column("wspd")?;
         let pres_series = df.column("pres")?;
         let tsun_series = df.column("tsun")?; // Integer type
 
@@ -386,8 +389,9 @@ impl MonthlyLazyFrame {
         let tavg_ca = tavg_series.f64()?;
         let tmin_ca = tmin_series.f64()?;
         let tmax_ca = tmax_series.f64()?;
+        let txmn_ca = txmn_series.f64()?;
+        let txmx_ca = txmx_series.f64()?;
         let prcp_ca = prcp_series.f64()?;
-        let wspd_ca = wspd_series.f64()?;
         let pres_ca = pres_series.f64()?;
         let tsun_ca = tsun_series.i64()?; // Read as i64 initially
 
@@ -414,8 +418,9 @@ impl MonthlyLazyFrame {
                 average_temperature: tavg_ca.get(i),
                 minimum_temperature: tmin_ca.get(i),
                 maximum_temperature: tmax_ca.get(i),
+                absolute_min_temperature: txmn_ca.get(i),
+                absolute_max_temperature: txmx_ca.get(i),
                 precipitation: prcp_ca.get(i),
-                wind_speed: wspd_ca.get(i),
                 pressure: pres_ca.get(i),
                 sunshine_minutes: tsun_ca.get(i).and_then(|v| i32::try_from(v).ok()), // Convert Option<i64> to Option<i32>
             };
@@ -445,7 +450,7 @@ mod tests {
 
         // Expected columns for monthly data
         let expected_cols = [
-            "year", "month", "tavg", "tmin", "tmax", "prcp", "wspd", "pres", "tsun",
+            "year", "month", "tavg", "tmin", "tmax", "txmn", "txmx", "prcp", "pres", "tsun",
         ];
 
         let df = monthly_lazy.frame.limit(1).collect()?; // Collect small sample

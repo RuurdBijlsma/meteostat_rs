@@ -20,12 +20,12 @@ pub struct Daily {
     pub minimum_temperature: Option<f64>, // tmin
     /// Maximum air temperature in Celsius.
     pub maximum_temperature: Option<f64>, // tmax
+    /// Relative humidity in percent.
+    pub relative_humidity: Option<i32>, // rhum
     /// Total precipitation amount in mm.
     pub precipitation: Option<f64>, // prcp
     /// Snow depth on the ground in mm (often null or 0).
     pub snow: Option<i32>, // snow
-    /// Average wind direction in degrees (0-360).
-    pub wind_direction: Option<i32>, // wdir
     /// Average wind speed in km/h.
     pub wind_speed: Option<f64>, // wspd
     /// Peak wind gust speed in km/h.
@@ -34,6 +34,8 @@ pub struct Daily {
     pub pressure: Option<f64>, // pres
     /// Total sunshine duration in minutes.
     pub sunshine_minutes: Option<i32>, // tsun
+    /// Cloud cover in percent.
+    pub cloud_cover: Option<i32>, // cldc
 }
 
 /// A wrapper around a Polars `LazyFrame` specifically for Meteostat daily weather data.
@@ -350,26 +352,28 @@ impl DailyLazyFrame {
         let tavg_series = df.column("tavg")?;
         let tmin_series = df.column("tmin")?;
         let tmax_series = df.column("tmax")?;
+        let rhum_series = df.column("rhum")?;
         let prcp_series = df.column("prcp")?;
         let snow_series = df.column("snow")?;
-        let wdir_series = df.column("wdir")?;
         let wspd_series = df.column("wspd")?;
         let wpgt_series = df.column("wpgt")?;
         let pres_series = df.column("pres")?;
         let tsun_series = df.column("tsun")?;
+        let cldc_series = df.column("cldc")?;
 
         // --- Get ChunkedArrays (handle potential type variations if needed) ---
         let date_ca = date_series.date()?;
         let tavg_ca = tavg_series.f64()?;
         let tmin_ca = tmin_series.f64()?;
         let tmax_ca = tmax_series.f64()?;
+        let rhum_ca = rhum_series.i64()?;
         let prcp_ca = prcp_series.f64()?;
         let snow_ca = snow_series.i64()?;
-        let wdir_ca = wdir_series.i64()?;
         let wspd_ca = wspd_series.f64()?;
         let wpgt_ca = wpgt_series.f64()?;
         let pres_ca = pres_series.f64()?;
         let tsun_ca = tsun_series.i64()?;
+        let cldc_ca = cldc_series.i64()?;
 
         let mut daily_vec = Vec::with_capacity(df.height());
 
@@ -397,13 +401,14 @@ impl DailyLazyFrame {
                 average_temperature: tavg_ca.get(i),
                 minimum_temperature: tmin_ca.get(i),
                 maximum_temperature: tmax_ca.get(i),
+                relative_humidity: rhum_ca.get(i).and_then(|v| i32::try_from(v).ok()),
                 precipitation: prcp_ca.get(i),
                 snow: snow_ca.get(i).and_then(|v| i32::try_from(v).ok()), // Convert Option<i64> to Option<i32>
-                wind_direction: wdir_ca.get(i).and_then(|v| i32::try_from(v).ok()), // Convert Option<i64> to Option<i32>
                 wind_speed: wspd_ca.get(i),
                 peak_wind_gust: wpgt_ca.get(i),
                 pressure: pres_ca.get(i),
                 sunshine_minutes: tsun_ca.get(i).and_then(|v| i32::try_from(v).ok()), // Convert Option<i64> to Option<i32>
+                cloud_cover: cldc_ca.get(i).and_then(|v| i32::try_from(v).ok()),
             };
 
             daily_vec.push(daily_record);
@@ -435,7 +440,8 @@ mod tests {
 
         // Expected columns for daily data (subset for testing)
         let expected_cols = [
-            "date", "tavg", "tmin", "tmax", "prcp", "wspd", "pres", "tsun", "snow", "wdir", "wpgt",
+            "date", "tavg", "tmin", "tmax", "rhum", "prcp", "wspd", "pres", "tsun", "snow", "wpgt",
+            "cldc",
         ];
 
         let df = daily_lazy.frame.limit(1).collect()?;
