@@ -30,7 +30,7 @@ impl WeatherDataLoader {
     }
 
     /// Returns the v2 download URL for one station/frequency/year.
-    fn url(frequency: Frequency, station: &str, year: Option<i32>) -> String {
+    pub(crate) fn url(frequency: Frequency, station: &str, year: Option<i32>) -> String {
         match frequency {
             Frequency::Hourly | Frequency::Daily => format!(
                 "https://data.meteostat.net/{}/{}/{}.csv.gz",
@@ -47,7 +47,7 @@ impl WeatherDataLoader {
     }
 
     /// Returns the parquet cache file name for one station/frequency/year.
-    fn cache_file(frequency: Frequency, station: &str, year: Option<i32>) -> String {
+    pub(crate) fn cache_file(frequency: Frequency, station: &str, year: Option<i32>) -> String {
         match frequency {
             Frequency::Hourly | Frequency::Daily => format!(
                 "{}-{}-{}.parquet",
@@ -161,15 +161,23 @@ impl WeatherDataLoader {
         let response = match response.error_for_status() {
             Ok(resp) => resp,
             Err(e) => {
-                return Err(if let Some(status) = e.status() {
-                    WeatherDataError::HttpStatus {
-                        url,
-                        status,
-                        source: e,
+                return if let Some(status) = e.status() {
+                    if status == reqwest::StatusCode::NOT_FOUND {
+                        Err(WeatherDataError::NoData {
+                            station: station.to_string(),
+                            frequency: data_type,
+                            year,
+                        })
+                    } else {
+                        Err(WeatherDataError::HttpStatus {
+                            url,
+                            status,
+                            source: e,
+                        })
                     }
                 } else {
-                    WeatherDataError::NetworkRequest(url, e)
-                });
+                    Err(WeatherDataError::NetworkRequest(url, e))
+                };
             }
         };
 

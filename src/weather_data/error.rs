@@ -117,4 +117,11 @@ pub enum WeatherDataError {
 
     #[error("Failed to delete cache '{0}'")]
     CacheDeletionError(PathBuf, #[source] std::io::Error),
+
+    #[error("No {frequency} data for station '{station}' in {year:?}")]
+    NoData {
+        station: String,
+        frequency: Frequency,
+        year: Option<i32>,
+    },
 }
