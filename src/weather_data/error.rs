@@ -53,6 +53,15 @@ pub enum WeatherDataError {
         source: PolarsError,
     },
 
+    #[error("Failed to parse {frequency} CSV for station '{station}' ({year:?})")]
+    CsvParse {
+        station: String,
+        frequency: Frequency,
+        year: Option<i32>,
+        #[source]
+        source: PolarsError,
+    },
+
     #[error("Background task failed to complete")]
     TaskJoin(#[from] tokio::task::JoinError),
 
