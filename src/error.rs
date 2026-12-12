@@ -59,4 +59,7 @@ pub enum MeteostatError {
 
     #[error("Expected a single row DataFrame, but found {actual} rows.")]
     ExpectedSingleRow { actual: usize },
+
+    #[error("Invalid year range {start}..{end}: start must not be after end")]
+    InvalidYearRange { start: i32, end: i32 },
 }

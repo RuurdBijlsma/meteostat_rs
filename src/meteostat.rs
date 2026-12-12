@@ -7,13 +7,10 @@
 use crate::stations::locate_station::{StationLocator, RKYV_CACHE_FILE_NAME};
 use crate::types::station::StationWithDistance;
 use crate::utils::{ensure_cache_dir_exists, get_cache_dir, migrate_cache};
-use crate::weather_data::frame_fetcher::FrameFetcher;
-use crate::RequiredData::Any;
-use crate::{
-    ClimateClient, DailyClient, Frequency, HourlyClient, MeteostatError, MonthlyClient,
-    RequiredData,
-};
+use crate::weather_data::frame_fetcher::{FrameFetcher, YearSpan};
+use crate::{ClimateClient, DailyClient, Frequency, HourlyClient, MeteostatError, MonthlyClient};
 use bon::bon;
+use chrono::{Datelike, Utc};
 use polars::prelude::LazyFrame;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -38,6 +35,27 @@ impl LatLon {
     #[must_use]
     pub const fn lon(&self) -> f64 {
         self.1
+    }
+}
+
+/// Resolves `.year_range()` / `.year()` into one requested span.
+///
+/// `year_range` wins over `year`; only the clients that need a default
+/// (`hourly`, `daily`) pass `default_current = true`, which falls back to the
+/// current UTC year.
+pub(crate) fn resolve_years(
+    year: Option<i32>,
+    year_range: Option<(i32, i32)>,
+    default_current: bool,
+) -> Result<Option<YearSpan>, MeteostatError> {
+    match year_range {
+        Some((start, end)) if start > end => Err(MeteostatError::InvalidYearRange { start, end }),
+        Some((start, end)) => Ok(Some(YearSpan { start, end })),
+        None => match year {
+            Some(year) => Ok(Some(YearSpan::single(year))),
+            None if default_current => Ok(Some(YearSpan::single(Utc::now().year()))),
+            None => Ok(None),
+        },
     }
 }
 
@@ -294,13 +312,12 @@ impl Meteostat {
 
     /// Finds weather stations near a given geographical location.
     ///
-    /// Allows filtering by maximum distance, number of stations, and data inventory requirements.
+    /// Allows filtering by maximum distance and number of stations.
     /// Uses a builder pattern for optional parameters.
     ///
     /// # Arguments (Builder Methods)
     ///
     /// * `.location(LatLon)`: **Required.** The geographical coordinate [`LatLon`] around which to search.
-    /// * `.inventory_request(InventoryRequest)`: *Optional.* Filters stations based on reported data availability using an [`InventoryRequest`].
     /// * `.max_distance_km(f64)`: *Optional.* The maximum search radius in kilometers. Defaults to `50.0`.
     /// * `.station_limit(usize)`: *Optional.* The maximum number of stations to return, sorted by distance. Defaults to `5`.
     ///
@@ -318,25 +335,21 @@ impl Meteostat {
     /// # Example
     ///
     /// ```no_run
-    /// use meteostat::{Meteostat, MeteostatError, LatLon, InventoryRequest, Frequency, RequiredData};
+    /// use meteostat::{Meteostat, MeteostatError, LatLon};
     ///
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), MeteostatError> {
     /// let client = Meteostat::new().await?;
     /// let nyc = LatLon(40.7128, -74.0060);
     ///
-    /// // Find the 3 closest stations within 100km of NYC
-    /// // that have reported *any* Daily data.
-    /// let inventory_req = InventoryRequest::new(Frequency::Daily, RequiredData::Any);
-    ///
+    /// // Find the 3 closest stations within 100km of NYC.
     /// let stations = client.find_stations()
     ///     .location(nyc)
     ///     .max_distance_km(100.0)
     ///     .station_limit(3)
-    ///     .inventory_request(inventory_req)
     ///     .call();
     ///
-    /// println!("Found {} stations near NYC matching criteria:", stations.len());
+    /// println!("Found {} stations near NYC:", stations.len());
     /// for result in stations {
     ///     println!("  - ID: {}, Name: {:?}, Distance: {}", result.station.id, result.station.name.get("en"), result.distance_km);
     /// }
@@ -347,7 +360,6 @@ impl Meteostat {
     pub fn find_stations(
         &self,
         location: LatLon,
-        inventory_request: Option<InventoryRequest>,
         max_distance_km: Option<f64>,
         station_limit: Option<usize>,
     ) -> Vec<StationWithDistance> {
@@ -355,18 +367,12 @@ impl Meteostat {
         let max_distance_km = max_distance_km.unwrap_or(50.0);
         let station_limit = station_limit.unwrap_or(5); // Default limit for find_stations
 
-        let (freq_option, date_option) = inventory_request.map_or((None, None), |req| {
-            (Some(req.frequency), Some(req.required_data))
-        });
-
         // Perform the query using the station locator
         let stations_with_distance = self.station_locator.query(
             location.0,
             location.1,
             station_limit,
             max_distance_km,
-            freq_option,
-            date_option,
         );
 
         // Extract stations and discard distances
@@ -390,7 +396,7 @@ impl Meteostat {
     ///
     /// * `station` - The ID of the weather station.
     /// * `frequency` - The desired data [`Frequency`].
-    /// * `required_data` - (optional) Make sure cache isn't older than requested date.
+    /// * `years` - The requested year span, or `None` for the provider default.
     ///
     /// # Returns
     ///
@@ -406,10 +412,10 @@ impl Meteostat {
         &self,
         station: &str,
         frequency: Frequency,
-        required_data: Option<RequiredData>,
+        years: Option<YearSpan>,
     ) -> Result<LazyFrame, MeteostatError> {
         self.fetcher
-            .get_cache_lazyframe(station, frequency, required_data.unwrap_or(Any))
+            .get_cache_lazyframe(station, frequency, years)
             .await
             .map_err(MeteostatError::from) // Converts WeatherDataError
     }
@@ -425,8 +431,8 @@ impl Meteostat {
     /// * `location` - The target [`LatLon`].
     /// * `frequency` - The desired data [`Frequency`].
     /// * `max_distance_km` - *Optional.* Max search radius. Defaults to `50.0`.
-    /// * `station_limit` - *Optional.* Max number of *candidate stations* to query. Defaults to `1`.
-    /// * `required_data` - *Optional.* Filter candidate stations by [`RequiredData`].
+    /// * `station_limit` - *Optional.* Max number of *candidate stations* to query. Defaults to `3`.
+    /// * `years` - *Optional.* The requested year span, or `None` for the provider default.
     ///
     /// # Returns
     ///
@@ -447,22 +453,17 @@ impl Meteostat {
         frequency: Frequency,
         max_distance_km: Option<f64>,
         station_limit: Option<usize>,
-        required_data: Option<RequiredData>,
+        years: Option<YearSpan>,
     ) -> Result<LazyFrame, MeteostatError> {
         // Note: Defaults applied here if builder methods not called.
         let max_distance_km = max_distance_km.unwrap_or(50.0);
-        // Default limit for *candidate stations to try* in from_location is 1.
-        let station_limit = station_limit.unwrap_or(1);
+        // Default limit for *candidate stations to try* in from_location is 3.
+        let station_limit = station_limit.unwrap_or(3);
 
         // Query for candidate stations
-        let stations = self.station_locator.query(
-            location.0,
-            location.1,
-            station_limit, // Limit the number of candidates fetched
-            max_distance_km,
-            Some(frequency), // Always filter by frequency for from_location
-            required_data,   // Apply optional date/inventory filter
-        );
+        let stations = self
+            .station_locator
+            .query(location.0, location.1, station_limit, max_distance_km);
 
         // Handle case where no stations are found matching the criteria
         if stations.is_empty() {
@@ -479,7 +480,7 @@ impl Meteostat {
         for (station, _) in &stations {
             match self
                 .fetcher
-                .get_cache_lazyframe(&station.id, frequency, required_data.unwrap_or(Any))
+                .get_cache_lazyframe(&station.id, frequency, years)
                 .await
             {
                 Ok(lazy_frame) => {
