@@ -25,6 +25,9 @@ pub enum MeteostatError {
     #[error("Failed to delete cache '{0}'")]
     CacheDeletionError(PathBuf, #[source] std::io::Error),
 
+    #[error("Failed to migrate cache directory '{0}'")]
+    CacheMigration(PathBuf, #[source] std::io::Error),
+
     #[error("No {granularity} data found for datetime: {datetime} and position: {latitude}, {longitude}.")]
     NoDataFound {
         datetime: String,

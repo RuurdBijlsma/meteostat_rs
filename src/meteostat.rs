@@ -6,7 +6,7 @@
 
 use crate::stations::locate_station::{StationLocator, RKYV_CACHE_FILE_NAME};
 use crate::types::station::StationWithDistance;
-use crate::utils::{ensure_cache_dir_exists, get_cache_dir};
+use crate::utils::{ensure_cache_dir_exists, get_cache_dir, migrate_cache};
 use crate::weather_data::frame_fetcher::FrameFetcher;
 use crate::RequiredData::Any;
 use crate::{
@@ -132,6 +132,9 @@ impl Meteostat {
         ensure_cache_dir_exists(&cache_folder)
             .await
             .map_err(|e| MeteostatError::CacheDirCreation(cache_folder.clone(), e))?;
+        migrate_cache(&cache_folder)
+            .await
+            .map_err(|e| MeteostatError::CacheMigration(cache_folder.clone(), e))?;
 
         // Initialize components
         Ok(Self {
@@ -830,33 +833,29 @@ mod tests {
         // --- Clear all cache (async operation) ---
         client.clear_weather_data_cache().await?;
 
-        // --- Verify directory is empty except for stations file (sync version) ---
-        let mut file_count = 0;
+        // --- Verify no parquet files remain, station list and marker stay ---
         let mut stations_file_found = false;
-        let stations_filename = OsStr::new(RKYV_CACHE_FILE_NAME); // Define expected filename
+        let stations_filename = OsStr::new(RKYV_CACHE_FILE_NAME);
 
-        // Iterate through the directory synchronously
         for entry_result in fs::read_dir(&cache_path)? {
-            let entry = entry_result?; // Propagate IO errors
+            let entry = entry_result?;
             let path = entry.path();
 
             if path.is_file() {
-                file_count += 1;
+                assert_ne!(
+                    path.extension(),
+                    Some(OsStr::new("parquet")),
+                    "Weather data cache should be cleared"
+                );
                 if entry.file_name() == stations_filename {
                     stations_file_found = true;
                 }
-                println!("Found file after clear: {path:?}"); // Debug print
             }
         }
 
-        // --- Assertions ---
-        assert_eq!(
-            file_count, 1,
-            "Expected exactly one file to remain after clearing."
-        );
         assert!(
             stations_file_found,
-            "The remaining file should be 'stations_lite.bin'."
+            "The station list cache should survive weather data clearing."
         );
 
         // Optional: Double check the path directly (redundant but sometimes helpful)
