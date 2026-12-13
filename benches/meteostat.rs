@@ -34,6 +34,20 @@ fn bench(c: &mut Criterion) {
         });
     });
 
+    c.bench_function("meteostat.from_station.hourly.year_range(2020,2024)", |b| {
+        b.iter(|| {
+            rt.block_on(async {
+                let _ = meteostat
+                    .hourly()
+                    .station(black_box(station_str))
+                    .year_range(2020, 2024)
+                    .call()
+                    .await
+                    .unwrap();
+            });
+        });
+    });
+
     c.bench_function("meteostat.from_location.hourly", |b| {
         b.iter(|| {
             rt.block_on(async {

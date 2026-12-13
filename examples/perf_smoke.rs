@@ -1,7 +1,8 @@
 //! Pre/post-refactor performance smoke test.
 //!
-//! Emits one JSON object per line. Task 0 of the v2 refactor captures the
-//! `pre-v2` numbers from the old bulk API with this harness.
+//! Emits one JSON object per line. Task 0 of the v2 refactor captured the
+//! `pre-v2` numbers from the old bulk API with this harness; task 11 captures
+//! the `post-v2` numbers with the same operations.
 
 use meteostat::{Frequency, LatLon, Meteostat};
 use std::error::Error;
