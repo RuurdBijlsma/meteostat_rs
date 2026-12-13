@@ -263,64 +263,6 @@ Cache files are stored in your system's standard cache directory. Customize this
 **Migrating from 0.4.x:** the cache layout changed. On first start, a `cache_version` marker makes the crate delete the
 old cache files once, so a 0.5.0 upgrade starts clean. No manual cleanup is needed.
 
-## Example: Plotting Data
-
-You can use the `DataFrame` output with plotting libraries like `plotlars`.
-
-```rust
-// This example requires the 'plotlars' feature for the crate
-// or run it directly from the examples folder:
-// cargo run --example graph_data --features "examples"
-use std::error::Error;
-
-use meteostat::{LatLon, Meteostat, Year};
-use plotlars::{Line, Plot, Rgb, TimeSeriesPlot};
-use polars::prelude::*;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let meteostat = Meteostat::new().await?;
-    let location = LatLon(52.118641, 5.185589); // De Bilt, Netherlands
-
-    let weather_data: DataFrame = meteostat
-        .daily()
-        .location(location)
-        .year(2023)
-        .call()
-        .await?
-        .get_for_period(Year(2023))?
-        .frame
-        .collect()?;
-
-    plot_temperature(&weather_data);
-    Ok(())
-}
-
-fn plot_temperature(dataset: &DataFrame) {
-    if dataset.is_empty() {
-        println!("No data to plot.");
-        return;
-    }
-    TimeSeriesPlot::builder()
-        .data(dataset)
-        .x("date")
-        .y("tavg")
-        .additional_series(vec!["tmin", "tmax"])
-        .colors(vec![
-            Rgb(120, 120, 120), // tavg
-            Rgb(69, 143, 196),  // tmin
-            Rgb(199, 115, 42),  // tmax
-        ])
-        .lines(vec![Line::Solid, Line::Dot, Line::Dot])
-        .plot_title("Temperature at De Bilt (2023)")
-        .build()
-        .plot();
-    println!("Plot generated/shown (behavior depends on plotlars backend).");
-}
-```
-
-*(This generates a plot similar to the one at the top of this README)*
-
 ## Data Source and Attribution
 
 * All weather data is sourced from **[Meteostat](https://meteostat.net/)**.

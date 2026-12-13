@@ -38,18 +38,8 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 bon = "3.10.3"
 rkyv = { version = "0.8.18", features = ["std", "alloc", "bytecheck"] }
-# Only for one of the examples:
-plotlars = { version = "0.12.6", optional = true, features = ["plotters"] }
-
-
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["async_tokio"] }
 
 [features]
 default = []
-examples = ["dep:plotlars"]
-
-[[example]]
-name = "graph_data"
-path = "examples/graph_data.rs"
-required-features = ["examples"]

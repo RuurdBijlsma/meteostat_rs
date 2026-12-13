@@ -12,20 +12,20 @@ use tokio::sync::Mutex;
 
 /// Inclusive year range requested by `.year()` / `.year_range()`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct YearSpan {
+pub struct YearSpan {
     pub start: i32,
     pub end: i32,
 }
 
 impl YearSpan {
-    pub(crate) fn single(year: i32) -> Self {
+    pub const fn single(year: i32) -> Self {
         Self {
             start: year,
             end: year,
         }
     }
 
-    fn is_single(self) -> bool {
+    const fn is_single(self) -> bool {
         self.start == self.end
     }
 }
@@ -268,9 +268,9 @@ fn is_stale(
     match frequency {
         Frequency::Hourly | Frequency::Daily => {
             let current_year = DateTime::<Utc>::from(now).year();
-            year.is_some_and(|year| year == current_year) && age > Duration::from_secs(60 * 60)
+            year.is_some_and(|year| year == current_year) && age > Duration::from_hours(1)
         }
-        Frequency::Monthly => age > Duration::from_secs(24 * 60 * 60),
+        Frequency::Monthly => age > Duration::from_hours(24),
     }
 }
 

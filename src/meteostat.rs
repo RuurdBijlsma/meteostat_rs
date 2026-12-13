@@ -43,7 +43,7 @@ impl LatLon {
 /// `year_range` wins over `year`; only the clients that need a default
 /// (`hourly`, `daily`) pass `default_current = true`, which falls back to the
 /// current UTC year.
-pub(crate) fn resolve_years(
+pub fn resolve_years(
     year: Option<i32>,
     year_range: Option<(i32, i32)>,
     default_current: bool,

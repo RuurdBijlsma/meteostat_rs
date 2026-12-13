@@ -18,11 +18,11 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      # Install and cache system dependencies
+      # Install and cache the native build dependency for zstd
       - name: Cache and install system dependencies
         uses: awalsh128/cache-apt-pkgs-action@v1
         with:
-          packages: libfontconfig1-dev pkg-config
+          packages: pkg-config
           version: 1.0
 
       - name: Publish to crates.io

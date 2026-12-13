@@ -78,7 +78,9 @@ mod tests {
         let nearest = tree.nearest_neighbor([52.51, 13.41]).unwrap();
         assert_eq!(nearest.id, berlin.id);
 
-        let expected = (52.52f64 - 52.51).powi(2) + (13.40f64 - 13.41).powi(2);
+        let latitude_delta = 52.52f64 - 52.51;
+        let longitude_delta = 13.40f64 - 13.41;
+        let expected = latitude_delta.mul_add(latitude_delta, longitude_delta * longitude_delta);
         assert!((berlin.distance_2(&[52.51, 13.41]) - expected).abs() < 1e-12);
     }
 }

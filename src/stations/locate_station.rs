@@ -13,7 +13,7 @@ use tokio::task;
 
 const DATA_URL: &str = "https://data.meteostat.net/stations.parquet";
 pub const RKYV_CACHE_FILE_NAME: &str = "stations.rkyv";
-const CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const CACHE_MAX_AGE: Duration = Duration::from_hours(24);
 
 #[derive(Debug, Clone)]
 pub struct StationLocator {
@@ -26,12 +26,13 @@ impl StationLocator {
 
         let stations = if is_fresh(&cache_file) {
             let path = cache_file.clone();
-            match task::spawn_blocking(move || Self::get_cached_stations(&path)).await? {
-                Ok(stations) => stations,
-                Err(_) => {
-                    let _ = remove_file(&cache_file);
-                    Self::fetch_and_cache(&cache_file).await?
-                }
+            if let Ok(stations) =
+                task::spawn_blocking(move || Self::get_cached_stations(&path)).await?
+            {
+                stations
+            } else {
+                let _ = remove_file(&cache_file);
+                Self::fetch_and_cache(&cache_file).await?
             }
         } else {
             Self::fetch_and_cache(&cache_file).await?
@@ -331,7 +332,7 @@ mod tests {
         let locator = get_locator().await?;
         let results = locator.query(52.5200, 13.4050, 3, 150.0);
         validate_results(&results, 3, 150.0);
-        assert!(!results.is_empty());
+        assert_ne!(results.as_slice(), &[]);
         Ok(())
     }
 
@@ -340,7 +341,7 @@ mod tests {
         let locator = get_locator().await?;
         let results = locator.query(0.0, 0.0, 5, 1.0);
         validate_results(&results, 5, 1.0);
-        assert!(results.is_empty());
+        assert_eq!(results.as_slice(), &[]);
         Ok(())
     }
 
@@ -348,7 +349,7 @@ mod tests {
     async fn test_query_n_results_zero() -> Result<(), LocateStationError> {
         let locator = get_locator().await?;
         let results = locator.query(40.7128, -74.0060, 0, 500.0);
-        assert!(results.is_empty());
+        assert_eq!(results.as_slice(), &[]);
         Ok(())
     }
 }

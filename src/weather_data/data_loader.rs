@@ -223,7 +223,7 @@ impl WeatherDataLoader {
         let columns: HashSet<&str> = df
             .get_column_names()
             .into_iter()
-            .map(|name| name.as_str())
+            .map(PlSmallStr::as_str)
             .collect();
         let field = |source: &str, target: &str, dtype: DataType| {
             if columns.contains(source) {
@@ -379,7 +379,7 @@ mod tests {
     fn names(df: &DataFrame) -> Vec<String> {
         df.get_column_names()
             .iter()
-            .map(|name| name.to_string())
+            .map(ToString::to_string)
             .collect()
     }
 
@@ -456,7 +456,8 @@ mod tests {
         assert!(!columns.iter().any(|name| name == "wdir"));
 
         let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-        let days = (NaiveDate::from_ymd_opt(2023, 1, 1).unwrap() - epoch).num_days() as i32;
+        let days = i32::try_from((NaiveDate::from_ymd_opt(2023, 1, 1).unwrap() - epoch).num_days())
+            .unwrap();
         assert_eq!(
             df.column("date").unwrap().date().unwrap().phys.get(0),
             Some(days)
