@@ -1,7 +1,7 @@
 [package]
 name = "meteostat"
 version = "0.5.0"
-edition = "2021"
+edition = "2024"
 license = "Apache-2.0"
 description = "Get historic weather data from thousands of weather stations around the world."
 authors = ["Ruurd Bijlsma <ruurd@bijlsma.dev>"]
