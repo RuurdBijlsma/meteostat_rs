@@ -472,7 +472,7 @@ mod tests {
     // Helper to fetch hourly data for tests - uses Paris Orly ("07147")
     async fn get_test_hourly_frame() -> Result<HourlyLazyFrame, MeteostatError> {
         let client = Meteostat::new().await?;
-        client.hourly().station("07147").call().await // Paris Orly Airport
+        client.hourly().station("07147").year_range(2020, 2023).call().await // Paris Orly Airport
     }
 
     fn ms_to_datetime(ms: i64) -> NaiveDateTime {
@@ -712,17 +712,18 @@ mod tests {
             assert!(first_record.datetime <= end_dt);
             // Example check on a field (temp might be None, check definition)
             assert!(first_record.temperature.is_some() || first_record.temperature.is_none());
-            // Check condition mapping (might be None)
-            if let Some(code_i64) = hourly_lazy
+            // Check condition mapping against the same record's `coco` code.
+            let code = hourly_lazy
                 .frame
-                .limit(1)
+                .filter(col("datetime").eq(lit(first_record.datetime.timestamp_millis() as i64)))
                 .collect()?
                 .column("coco")?
                 .i64()?
-                .get(0)
-            {
-                assert_eq!(first_record.condition, WeatherCondition::from_i64(code_i64));
-            }
+                .get(0);
+            assert_eq!(
+                first_record.condition,
+                code.and_then(WeatherCondition::from_i64)
+            );
         }
         Ok(())
     }

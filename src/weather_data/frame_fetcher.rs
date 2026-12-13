@@ -30,9 +30,11 @@ impl YearSpan {
     }
 }
 
+type FrameCache = Mutex<HashMap<(String, Frequency, Option<i32>), LazyFrame>>;
+
 pub struct FrameFetcher {
     loader: WeatherDataLoader,
-    lazyframe_cache: Mutex<HashMap<(String, Frequency, Option<i32>), LazyFrame>>,
+    lazyframe_cache: FrameCache,
     cache_folder: PathBuf,
 }
 
@@ -143,7 +145,7 @@ impl FrameFetcher {
                 let span = years.unwrap_or_else(|| YearSpan::single(Utc::now().year()));
                 self.load_years(station, frequency, span).await
             }
-            Frequency::Monthly | Frequency::Climate => {
+            Frequency::Monthly => {
                 let frame = self.load_one(station, frequency, None).await?;
                 Ok(match years {
                     Some(span) => frame.filter(
@@ -270,7 +272,7 @@ fn is_stale(
             year.is_some_and(|year| year == current_year)
                 && age > Duration::from_secs(60 * 60)
         }
-        Frequency::Monthly | Frequency::Climate => age > Duration::from_secs(24 * 60 * 60),
+        Frequency::Monthly => age > Duration::from_secs(24 * 60 * 60),
     }
 }
 
@@ -286,7 +288,7 @@ mod tests {
         ParquetWriter::new(&mut file).finish(df).unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn concatenates_multiple_years() {
         let dir = tempdir().unwrap();
         let fetcher = FrameFetcher::new(dir.path());
@@ -315,7 +317,7 @@ mod tests {
         assert_eq!(frame.collect().unwrap().height(), 5);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn range_skips_missing_year() {
         let dir = tempdir().unwrap();
         let fetcher = FrameFetcher::new(dir.path());
@@ -340,7 +342,7 @@ mod tests {
         assert_eq!(frame.collect().unwrap().height(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn range_with_every_year_missing_is_no_data() {
         let dir = tempdir().unwrap();
         let fetcher = FrameFetcher::new(dir.path());
@@ -355,14 +357,15 @@ mod tests {
                 }),
             )
             .await
-            .unwrap_err();
+            .err()
+            .expect("expected an error");
         assert!(matches!(
             error,
             WeatherDataError::NoData { year: None, .. }
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn single_missing_year_is_strict() {
         let dir = tempdir().unwrap();
         let fetcher = FrameFetcher::new(dir.path());
@@ -370,7 +373,8 @@ mod tests {
         let error = fetcher
             .get_cache_lazyframe("1234", Frequency::Daily, Some(YearSpan::single(1900)))
             .await
-            .unwrap_err();
+            .err()
+            .expect("expected an error");
         assert!(matches!(
             error,
             WeatherDataError::NoData {
@@ -380,7 +384,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn monthly_filters_requested_years() {
         let dir = tempdir().unwrap();
         let fetcher = FrameFetcher::new(dir.path());
@@ -419,7 +423,7 @@ mod tests {
         assert!(is_stale(aged(25 * 60), Frequency::Monthly, None, now_system));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn clear_cache_removes_all_years_without_prefix_collision() {
         let dir = tempdir().unwrap();
         let fetcher = FrameFetcher::new(dir.path());

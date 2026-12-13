@@ -1,5 +1,5 @@
-use chrono::{TimeZone, Utc};
-use meteostat::{LatLon, Meteostat, MeteostatError, RequiredData};
+use chrono::{Datelike, TimeZone, Utc};
+use meteostat::{LatLon, Meteostat, MeteostatError};
 use std::env;
 
 #[tokio::main]
@@ -11,7 +11,7 @@ async fn main() -> Result<(), MeteostatError> {
     let data = client
         .hourly()
         .location(LatLon(38.0290805555556, 14.0400277777778))
-        .required_data(RequiredData::SpecificDate(datetime.date_naive()))
+        .year(datetime.year())
         .max_distance_km(100.0)
         .call()
         .await?

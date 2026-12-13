@@ -2229,7 +2229,6 @@ dependencies = [
  "dirs",
  "futures-util",
  "haversine",
- "ordered-float",
  "plotlars",
  "polars",
  "reqwest 0.13.4",

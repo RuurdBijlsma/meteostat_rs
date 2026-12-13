@@ -1,9 +1,9 @@
-//! Pre/post-refactor performance smoke test.
+﻿//! Pre/post-refactor performance smoke test.
 //!
 //! Emits one JSON object per line. Task 0 of the v2 refactor captures the
 //! `pre-v2` numbers from the old bulk API with this harness.
 
-use meteostat::{Frequency, InventoryRequest, LatLon, Meteostat, RequiredData};
+use meteostat::{Frequency, LatLon, Meteostat};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -15,6 +15,7 @@ const COLD_RUNS: usize = 5;
 const WARM_RUNS: usize = 20;
 const STATION: &str = "10637";
 const LOCATION: LatLon = LatLon(50.038, 8.559);
+const YEAR: i32 = 2023;
 
 fn dir_bytes(path: &Path) -> u64 {
     let mut total = 0;
@@ -59,16 +60,16 @@ async fn time_request(
 ) -> Result<(), Box<dyn Error>> {
     match (frequency, station) {
         (Frequency::Hourly, true) => {
-            let _ = client.hourly().station(STATION).call().await?;
+            let _ = client.hourly().station(STATION).year(YEAR).call().await?;
         }
         (Frequency::Hourly, false) => {
-            let _ = client.hourly().location(LOCATION).call().await?;
+            let _ = client.hourly().location(LOCATION).year(YEAR).call().await?;
         }
         (Frequency::Daily, true) => {
-            let _ = client.daily().station(STATION).call().await?;
+            let _ = client.daily().station(STATION).year(YEAR).call().await?;
         }
         (Frequency::Daily, false) => {
-            let _ = client.daily().location(LOCATION).call().await?;
+            let _ = client.daily().location(LOCATION).year(YEAR).call().await?;
         }
         (Frequency::Monthly, true) => {
             let _ = client.monthly().station(STATION).call().await?;
@@ -76,7 +77,6 @@ async fn time_request(
         (Frequency::Monthly, false) => {
             let _ = client.monthly().location(LOCATION).call().await?;
         }
-        (Frequency::Climate, _) => unreachable!("climate is not part of the smoke set"),
     }
     Ok(())
 }
@@ -159,8 +159,8 @@ async fn filter_collect(client: &Meteostat) -> Result<(), Box<dyn Error>> {
     use chrono::{NaiveDate, TimeZone, Utc};
 
     // Warm the cache for both frequencies before timing.
-    let _ = client.hourly().station(STATION).call().await?;
-    let _ = client.daily().station(STATION).call().await?;
+    let _ = client.hourly().station(STATION).year(YEAR).call().await?;
+    let _ = client.daily().station(STATION).year(YEAR).call().await?;
 
     let hourly_day_start = Utc.with_ymd_and_hms(2023, 10, 26, 0, 0, 0).unwrap();
     let hourly_day_end = Utc.with_ymd_and_hms(2023, 10, 26, 23, 59, 59).unwrap();
@@ -171,7 +171,7 @@ async fn filter_collect(client: &Meteostat) -> Result<(), Box<dyn Error>> {
     let mut daily_runs = Vec::with_capacity(WARM_RUNS);
     for _ in 0..WARM_RUNS {
         let start = Instant::now();
-        let hourly = client.hourly().station(STATION).call().await?;
+        let hourly = client.hourly().station(STATION).year(YEAR).call().await?;
         let _ = hourly
             .get_range(hourly_day_start, hourly_day_end)?
             .frame
@@ -179,7 +179,7 @@ async fn filter_collect(client: &Meteostat) -> Result<(), Box<dyn Error>> {
         hourly_runs.push(start.elapsed().as_secs_f64() * 1000.0);
 
         let start = Instant::now();
-        let daily = client.daily().station(STATION).call().await?;
+        let daily = client.daily().station(STATION).year(YEAR).call().await?;
         let _ = daily
             .get_range(daily_start, daily_end)?
             .frame
@@ -194,7 +194,7 @@ async fn filter_collect(client: &Meteostat) -> Result<(), Box<dyn Error>> {
 async fn filter_collect_single(client: &Meteostat) -> Result<(), Box<dyn Error>> {
     use chrono::{TimeZone, Utc};
 
-    let _ = client.hourly().station(STATION).call().await?;
+    let _ = client.hourly().station(STATION).year(YEAR).call().await?;
     let moment = Utc.with_ymd_and_hms(2023, 10, 26, 0, 0, 0).unwrap();
 
     let mut runs = Vec::with_capacity(WARM_RUNS);
@@ -203,6 +203,7 @@ async fn filter_collect_single(client: &Meteostat) -> Result<(), Box<dyn Error>>
         let _ = client
             .hourly()
             .station(STATION)
+            .year(YEAR)
             .call()
             .await?
             .get_at(moment)?
@@ -218,10 +219,6 @@ fn find_stations(client: &Meteostat) -> Result<(), Box<dyn Error>> {
         .find_stations()
         .location(LOCATION)
         .station_limit(3)
-        .inventory_request(InventoryRequest::new(
-            Frequency::Hourly,
-            RequiredData::FullYear(2020),
-        ))
         .call();
 
     let mut runs = Vec::with_capacity(WARM_RUNS);
@@ -231,10 +228,6 @@ fn find_stations(client: &Meteostat) -> Result<(), Box<dyn Error>> {
             .find_stations()
             .location(LOCATION)
             .station_limit(3)
-            .inventory_request(InventoryRequest::new(
-                Frequency::Hourly,
-                RequiredData::FullYear(2020),
-            ))
             .call();
         runs.push(start.elapsed().as_secs_f64() * 1000.0);
     }

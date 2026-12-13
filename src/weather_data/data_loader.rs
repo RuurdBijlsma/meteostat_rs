@@ -41,8 +41,6 @@ impl WeatherDataLoader {
             Frequency::Monthly => {
                 format!("https://data.meteostat.net/monthly/{station}.csv.gz")
             }
-            // Climate is removed in task 9; keep the match exhaustive until then.
-            Frequency::Climate => unreachable!("climate normals are no longer supported"),
         }
     }
 
@@ -56,8 +54,6 @@ impl WeatherDataLoader {
                 year.expect("year required for hourly/daily")
             ),
             Frequency::Monthly => format!("monthly-{station}.parquet"),
-            // Climate is removed in task 9; keep the match exhaustive until then.
-            Frequency::Climate => unreachable!("climate normals are no longer supported"),
         }
     }
 
@@ -301,8 +297,6 @@ impl WeatherDataLoader {
                     field("tsun", "tsun", DataType::Int64),
                 ]);
             }
-            // Climate is removed in task 9; keep the match exhaustive until then.
-            Frequency::Climate => unreachable!("climate normals are no longer supported"),
         }
 
         df.lazy().select(exprs).collect()

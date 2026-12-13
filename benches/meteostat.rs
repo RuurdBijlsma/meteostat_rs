@@ -1,6 +1,6 @@
 use chrono::{NaiveDate, TimeZone, Utc};
 use criterion::{criterion_group, criterion_main, Criterion};
-use meteostat::{Frequency, InventoryRequest, LatLon, Meteostat, RequiredData, Year};
+use meteostat::{LatLon, Meteostat, Year};
 use std::hint::black_box;
 use tokio::runtime::Runtime;
 
@@ -26,6 +26,7 @@ fn bench(c: &mut Criterion) {
                 let _ = meteostat
                     .hourly()
                     .station(black_box(station_str))
+                    .year(2023)
                     .call()
                     .await
                     .unwrap();
@@ -39,6 +40,7 @@ fn bench(c: &mut Criterion) {
                 let _ = meteostat
                     .hourly()
                     .location(black_box(LatLon(50.038, 8.559)))
+                    .year(2023)
                     .call()
                     .await
                     .unwrap();
@@ -52,6 +54,7 @@ fn bench(c: &mut Criterion) {
                 let _ = meteostat
                     .daily()
                     .location(black_box(LatLon(50.038, 8.559)))
+                    .year(2023)
                     .call()
                     .await
                     .unwrap();
@@ -72,19 +75,6 @@ fn bench(c: &mut Criterion) {
         });
     });
 
-    c.bench_function("meteostat.from_location.climate", |b| {
-        b.iter(|| {
-            rt.block_on(async {
-                let _ = meteostat
-                    .climate()
-                    .location(black_box(LatLon(50.038, 8.559)))
-                    .call()
-                    .await
-                    .unwrap();
-            });
-        });
-    });
-
     c.bench_function("meteostat.from_location.hourly+filter+collect", |b| {
         b.iter(|| {
             rt.block_on(async {
@@ -94,6 +84,7 @@ fn bench(c: &mut Criterion) {
                 let lazy_frame = meteostat
                     .hourly()
                     .location(black_box(LatLon(50.038, 8.559)))
+                    .year(2023)
                     .call()
                     .await
                     .unwrap();
@@ -113,6 +104,7 @@ fn bench(c: &mut Criterion) {
                 let lazy_frame = meteostat
                     .daily()
                     .location(black_box(LatLon(50.038, 8.559)))
+                    .year(2023)
                     .call()
                     .await
                     .unwrap();
@@ -139,25 +131,6 @@ fn bench(c: &mut Criterion) {
         });
     });
 
-    c.bench_function("meteostat.from_location.climate+filter+collect", |b| {
-        b.iter(|| {
-            rt.block_on(async {
-                let lazy_frame = meteostat
-                    .climate()
-                    .location(black_box(LatLon(50.038, 8.559)))
-                    .call()
-                    .await
-                    .unwrap();
-
-                // Filter for the 1991-2020 climate period records specifically
-                let filtered_lazy_frame = lazy_frame.get_at(Year(1991), Year(2020), 11);
-
-                // collect() handles potential errors
-                let _ = filtered_lazy_frame.frame.collect().unwrap();
-            });
-        });
-    });
-
     c.bench_function(
         "meteostat.from_location.hourly+filter+collect_to_single_struct",
         |b| {
@@ -168,6 +141,7 @@ fn bench(c: &mut Criterion) {
                     let _lazy_frame = meteostat
                         .hourly()
                         .location(black_box(LatLon(50.038, 8.559)))
+                        .year(2023)
                         .call()
                         .await
                         .unwrap()
@@ -187,10 +161,6 @@ fn bench(c: &mut Criterion) {
                     .find_stations()
                     .location(black_box(LatLon(50.038, 8.559)))
                     .station_limit(black_box(3))
-                    .inventory_request(black_box(InventoryRequest::new(
-                        Frequency::Hourly,
-                        RequiredData::FullYear(2020),
-                    )))
                     .call();
             });
         });

@@ -20,7 +20,7 @@ async fn main() -> Result<(), MeteostatError> {
         println!(
             "ID: {}, Name: {:?}, Distance: {:.1} km",
             result.station.id,
-            result.station.name.get("en"),
+            result.station.name,
             result.distance_km,
         );
     }

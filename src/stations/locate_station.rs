@@ -124,9 +124,15 @@ impl StationLocator {
             temp_file
                 .flush()
                 .map_err(|e| LocateStationError::CacheWrite(path_buf.clone(), e))?;
-            temp_file
-                .persist(&path_buf)
-                .map_err(|e| LocateStationError::CacheWrite(path_buf.clone(), e.error))?;
+            match temp_file.persist(&path_buf) {
+                Ok(_) => {}
+                // Another writer won the race (or the file appeared); the cache
+                // is valid either way.
+                Err(_) if path_buf.exists() => {}
+                Err(e) => {
+                    return Err(LocateStationError::CacheWrite(path_buf.clone(), e.error));
+                }
+            }
             Ok::<(), LocateStationError>(())
         })
         .await??;

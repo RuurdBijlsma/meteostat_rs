@@ -75,7 +75,7 @@ mod tests {
         let berlin = station("10384", 52.52, 13.40);
         let tree = RTree::bulk_load(vec![berlin.clone()]);
 
-        let nearest = tree.nearest_neighbor(&[52.51, 13.41]).unwrap();
+        let nearest = tree.nearest_neighbor([52.51, 13.41]).unwrap();
         assert_eq!(nearest.id, berlin.id);
 
         let expected = (52.52f64 - 52.51).powi(2) + (13.40f64 - 13.41).powi(2);

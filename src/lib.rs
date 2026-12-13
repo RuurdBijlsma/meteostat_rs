@@ -1,13 +1,13 @@
 #![allow(clippy::too_many_lines)]
-//! Provides a Rust interface for accessing historical weather and climate data
-//! from [Meteostat](https://meteostat.net/), using their free bulk data interface.
+//! Provides a Rust interface for accessing historical weather data from
+//! [Meteostat](https://meteostat.net/)'s free data interface.
 //!
-//! This crate allows fetching hourly, daily, monthly, and climate normal data
-//! for thousands of weather stations worldwide, either by station ID or by
-//! geographical coordinates (latitude/longitude). Data is returned efficiently
-//! as Polars `LazyFrame` wrappers, enabling powerful filtering and analysis
-//! before loading data into memory. Automatic caching of station metadata and
-//! weather data files minimizes redundant downloads.
+//! This crate allows fetching hourly, daily, and monthly data for thousands of
+//! weather stations worldwide, either by station ID or by geographical
+//! coordinates (latitude/longitude). Data is returned efficiently as Polars
+//! `LazyFrame` wrappers, enabling powerful filtering and analysis before
+//! loading data into memory. Automatic caching of station metadata and weather
+//! data files minimizes redundant downloads.
 //!
 //! # Features
 //!
@@ -15,8 +15,8 @@
 //!     (`client.hourly()`, `client.daily()`, etc.) and then specify either `.station("ID")`
 //!     or `.location(LatLon)`.
 //! *   **Find Nearby Stations:** Search for stations near coordinates using `client.find_stations()`,
-//!     optionally filtering by distance and required data availability (inventory).
-//! *   **Multiple Frequencies:** Supports Hourly, Daily, Monthly, and Climate Normals data.
+//!     optionally filtering by distance.
+//! *   **Multiple Frequencies:** Supports Hourly, Daily, and Monthly data.
 //! *   **Efficient Data Handling:** Returns data as wrappers around Polars `LazyFrame`s
 //!     (e.g., [`HourlyLazyFrame`]), allowing for powerful, memory-efficient filtering
 //!     and manipulation *before* collecting results.
@@ -74,10 +74,10 @@
 //! *   **[`Meteostat`]:** The main entry point client struct. Created via [`Meteostat::new`] or [`Meteostat::with_cache_folder`].
 //! *   **Frequency Clients:** Accessed via methods on `Meteostat` (e.g., [`Meteostat::hourly`], [`Meteostat::daily`]). These return builders.
 //! *   **Source Specification:** Use `.station("ID")` or `.location(LatLon)` on the frequency client builders.
-//! *   **`LazyFrame` Wrappers:** Fetching data returns structs like [`HourlyLazyFrame`], [`DailyLazyFrame`], [`MonthlyLazyFrame`], [`ClimateLazyFrame`] which contain a Polars `LazyFrame` and provide convenience filtering and collection methods.
+//! *   **`LazyFrame` Wrappers:** Fetching data returns structs like [`HourlyLazyFrame`], [`DailyLazyFrame`], [`MonthlyLazyFrame`] which contain a Polars `LazyFrame` and provide convenience filtering and collection methods.
 //! *   **Filtering:** Use methods like `get_range`, `get_at`, `get_for_period` on the frame wrappers, or access `.frame` for advanced Polars operations.
 //! *   **Collecting:** Call `.frame.collect()?` on the frame wrappers to execute the query and get a `DataFrame`, OR use specific methods like `.collect_daily()`, `.collect_single_hourly()`, etc., to get results directly as Rust structs (e.g., `Vec<Daily>`, `Hourly`).
-//! *   **Finding Stations:** Use [`Meteostat::find_stations`] to search for [`Station`] objects near a [`LatLon`], optionally filtering by [`InventoryRequest`] criteria.
+//! *   **Finding Stations:** Use [`Meteostat::find_stations`] to search for [`Station`] objects near a [`LatLon`], sorted by distance.
 //!
 //! # Data Source and Attribution
 //!
@@ -95,10 +95,10 @@ mod weather_data;
 
 // --- Core Exports ---
 pub use error::MeteostatError;
-pub use meteostat::{InventoryRequest, LatLon, Meteostat};
+pub use meteostat::{LatLon, Meteostat};
 
 // --- Data Types & Enums ---
-pub use types::frequency::{Frequency, RequiredData};
+pub use types::frequency::Frequency;
 pub use types::station::Station;
 pub use types::weather_condition::WeatherCondition;
 
@@ -113,21 +113,18 @@ pub use types::traits::period::month_period::MonthPeriod;
 pub use types::traits::types::{Month, Year};
 
 // --- Clients ---
-pub use clients::climate_client::ClimateClient;
 pub use clients::daily_client::DailyClient;
 pub use clients::hourly_client::HourlyClient;
 pub use clients::monthly_client::MonthlyClient;
 
 // --- Result Struct Exports (Needed for Vec<Struct> collection) ---
 // These are the structs returned by collect_daily(), collect_hourly(), etc.
-pub use types::frequency_frames::climate_frame::Climate;
 pub use types::frequency_frames::daily_frame::Daily;
 pub use types::frequency_frames::hourly_frame::Hourly;
 pub use types::frequency_frames::monthly_frame::Monthly;
 
 // --- LazyFrame Wrapper Exports ---
 // These are the types returned *after* fetching data (e.g., from `client.daily().station().await?`)
-pub use types::frequency_frames::climate_frame::ClimateLazyFrame;
 pub use types::frequency_frames::daily_frame::DailyLazyFrame;
 pub use types::frequency_frames::hourly_frame::HourlyLazyFrame;
 pub use types::frequency_frames::monthly_frame::MonthlyLazyFrame;

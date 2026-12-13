@@ -429,7 +429,7 @@ mod tests {
     // This station usually has extensive daily records.
     async fn get_test_daily_frame() -> Result<DailyLazyFrame, MeteostatError> {
         let client = Meteostat::new().await?;
-        client.daily().station("10384").call().await // Berlin Tempelhof
+        client.daily().station("10384").year_range(2020, 2023).call().await // Berlin Tempelhof
     }
 
     // --- Existing Tests Remain Unchanged ---
@@ -550,7 +550,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_daily_frame_get_for_period_year() -> Result<(), Box<dyn std::error::Error>> {
         let daily_lazy = get_test_daily_frame().await?;
-        let target_year = Year(2019);
+        let target_year = Year(2021);
 
         let result_lazy = daily_lazy.get_for_period(target_year)?;
         let df = result_lazy.frame.collect()?;
