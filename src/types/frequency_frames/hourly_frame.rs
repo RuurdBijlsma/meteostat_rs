@@ -32,7 +32,7 @@ pub struct Hourly {
     pub pressure: Option<f64>,
     /// Sunshine duration in minutes.
     pub sunshine_minutes: Option<i32>,
-    /// Cloud cover in percent.
+    /// Cloud cover in oktas (0-8).
     pub cloud_cover: Option<i32>,
     /// Weather condition code mapped to an enum.
     pub condition: Option<WeatherCondition>,

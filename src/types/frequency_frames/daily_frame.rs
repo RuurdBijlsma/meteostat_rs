@@ -34,7 +34,7 @@ pub struct Daily {
     pub pressure: Option<f64>, // pres
     /// Total sunshine duration in minutes.
     pub sunshine_minutes: Option<i32>, // tsun
-    /// Cloud cover in percent.
+    /// Cloud cover in oktas (0-8).
     pub cloud_cover: Option<i32>, // cldc
 }
 
