@@ -199,13 +199,11 @@ impl WeatherDataLoader {
         let station_owned = station.to_string();
 
         task::spawn_blocking(move || {
-            Self::canonicalise_csv(&bytes, data_type).map_err(|source| {
-                WeatherDataError::CsvParse {
-                    station: station_owned,
-                    frequency: data_type,
-                    year,
-                    source,
-                }
+            Self::canonicalise_csv(&bytes, data_type).map_err(|source| WeatherDataError::CsvParse {
+                station: station_owned,
+                frequency: data_type,
+                year,
+                source,
             })
         })
         .await?
@@ -412,7 +410,12 @@ mod tests {
             .unwrap()
             .timestamp_millis();
         assert_eq!(
-            df.column("datetime").unwrap().datetime().unwrap().phys.get(0),
+            df.column("datetime")
+                .unwrap()
+                .datetime()
+                .unwrap()
+                .phys
+                .get(0),
             Some(millis)
         );
         assert_eq!(f64_at(&df, "temp"), Some(12.5));
@@ -474,9 +477,7 @@ mod tests {
         let columns = names(&df);
         assert_eq!(
             columns,
-            vec![
-                "year", "month", "tavg", "tmin", "tmax", "txmn", "txmx", "prcp", "pres", "tsun"
-            ]
+            vec!["year", "month", "tavg", "tmin", "tmax", "txmn", "txmx", "prcp", "pres", "tsun"]
         );
         assert!(!columns.iter().any(|name| name == "wspd"));
 

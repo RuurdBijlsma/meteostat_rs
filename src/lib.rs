@@ -14,6 +14,8 @@
 //! *   **Fetch by Station ID or Location:** Initiate requests via frequency-specific clients
 //!     (`client.hourly()`, `client.daily()`, etc.) and then specify either `.station("ID")`
 //!     or `.location(LatLon)`.
+//! *   **Pick the Years:** Hourly and daily requests take `.year(2023)` or `.year_range(2020, 2023)`
+//!     and download only those years. Monthly requests use the same filters on the output.
 //! *   **Find Nearby Stations:** Search for stations near coordinates using `client.find_stations()`,
 //!     optionally filtering by distance.
 //! *   **Multiple Frequencies:** Supports Hourly, Daily, and Monthly data.
@@ -46,6 +48,7 @@
 //!     let hourly_vec = client
 //!         .hourly()
 //!         .location(LatLon(52.0836403, 5.1257283))
+//!         .year(2023) // Only 2023 is downloaded
 //!         .call()
 //!         .await? // `HourlyLazyFrame`
 //!         .get_for_period(period)? // `HourlyLazyFrame` with filter plan
@@ -57,6 +60,7 @@
 //!     let daily_df = client
 //!         .daily()
 //!         .location(LatLon(52.0836403, 5.1257283))
+//!         .year(2023) // Only 2023 is downloaded
 //!         .call()
 //!         .await? // `DailyLazyFrame`
 //!         .get_for_period(Year(2023))? // `DailyLazyFrame` with filter plan
@@ -73,7 +77,8 @@
 //!
 //! *   **[`Meteostat`]:** The main entry point client struct. Created via [`Meteostat::new`] or [`Meteostat::with_cache_folder`].
 //! *   **Frequency Clients:** Accessed via methods on `Meteostat` (e.g., [`Meteostat::hourly`], [`Meteostat::daily`]). These return builders.
-//! *   **Source Specification:** Use `.station("ID")` or `.location(LatLon)` on the frequency client builders.
+//! *   **Source Specification:** Use `.station("ID")` or `.location(LatLon)` on the frequency client builders,
+//!     plus `.year(i32)` or `.year_range(start, end)` to pick which years to download.
 //! *   **`LazyFrame` Wrappers:** Fetching data returns structs like [`HourlyLazyFrame`], [`DailyLazyFrame`], [`MonthlyLazyFrame`] which contain a Polars `LazyFrame` and provide convenience filtering and collection methods.
 //! *   **Filtering:** Use methods like `get_range`, `get_at`, `get_for_period` on the frame wrappers, or access `.frame` for advanced Polars operations.
 //! *   **Collecting:** Call `.frame.collect()?` on the frame wrappers to execute the query and get a `DataFrame`, OR use specific methods like `.collect_daily()`, `.collect_single_hourly()`, etc., to get results directly as Rust structs (e.g., `Vec<Daily>`, `Hourly`).
@@ -82,7 +87,7 @@
 //! # Data Source and Attribution
 //!
 //! *   All weather data is sourced from **[Meteostat](https://meteostat.net/)**.
-//! *   This crate uses Meteostat's **free bulk data interface**. No API key is required. Please consider supporting them if you find their service useful.
+//! *   This crate uses Meteostat's **free public data files**. No API key is required. Please consider supporting them if you find their service useful.
 
 // Module structure
 mod clients;

@@ -314,12 +314,9 @@ impl Meteostat {
         let station_limit = station_limit.unwrap_or(5); // Default limit for find_stations
 
         // Perform the query using the station locator
-        let stations_with_distance = self.station_locator.query(
-            location.0,
-            location.1,
-            station_limit,
-            max_distance_km,
-        );
+        let stations_with_distance =
+            self.station_locator
+                .query(location.0, location.1, station_limit, max_distance_km);
 
         // Extract stations and discard distances
         stations_with_distance
@@ -407,9 +404,9 @@ impl Meteostat {
         let station_limit = station_limit.unwrap_or(3);
 
         // Query for candidate stations
-        let stations = self
-            .station_locator
-            .query(location.0, location.1, station_limit, max_distance_km);
+        let stations =
+            self.station_locator
+                .query(location.0, location.1, station_limit, max_distance_km);
 
         // Handle case where no stations are found matching the criteria
         if stations.is_empty() {
@@ -865,11 +862,7 @@ mod tests {
         );
         println!("Found {} stations (default limit 5):", stations.len());
         for result in stations.iter().take(5) {
-            println!(
-                "  - {} ({:?})",
-                result.station.id,
-                result.station.name
-            );
+            println!("  - {} ({:?})", result.station.id, result.station.name);
         }
         Ok(())
     }
@@ -893,11 +886,7 @@ mod tests {
         );
         println!("Found {} stations (limit {}):", stations.len(), limit);
         for result in &stations {
-            println!(
-                "  - {} ({:?})",
-                result.station.id,
-                result.station.name
-            );
+            println!("  - {} ({:?})", result.station.id, result.station.name);
         }
         Ok(())
     }
@@ -917,11 +906,7 @@ mod tests {
         // Might still find stations, but possibly fewer than default distance
         println!("Found {} stations within {} km:", stations.len(), max_dist);
         for result in &stations {
-            println!(
-                "  - {} ({:?})",
-                result.station.id,
-                result.station.name
-            );
+            println!("  - {} ({:?})", result.station.id, result.station.name);
         }
         // We can't easily assert the *exact* number, just that the call works.
         assert!(stations.len() <= 5); // Still respects default limit

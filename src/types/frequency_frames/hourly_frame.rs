@@ -472,7 +472,12 @@ mod tests {
     // Helper to fetch hourly data for tests - uses Paris Orly ("07147")
     async fn get_test_hourly_frame() -> Result<HourlyLazyFrame, MeteostatError> {
         let client = Meteostat::new().await?;
-        client.hourly().station("07147").year_range(2020, 2023).call().await // Paris Orly Airport
+        client
+            .hourly()
+            .station("07147")
+            .year_range(2020, 2023)
+            .call()
+            .await // Paris Orly Airport
     }
 
     fn ms_to_datetime(ms: i64) -> NaiveDateTime {
@@ -715,7 +720,7 @@ mod tests {
             // Check condition mapping against the same record's `coco` code.
             let code = hourly_lazy
                 .frame
-                .filter(col("datetime").eq(lit(first_record.datetime.timestamp_millis() as i64)))
+                .filter(col("datetime").eq(lit(first_record.datetime.timestamp_millis())))
                 .collect()?
                 .column("coco")?
                 .i64()?

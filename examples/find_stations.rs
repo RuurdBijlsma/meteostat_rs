@@ -19,9 +19,7 @@ async fn main() -> Result<(), MeteostatError> {
     for result in nearest {
         println!(
             "ID: {}, Name: {:?}, Distance: {:.1} km",
-            result.station.id,
-            result.station.name,
-            result.distance_km,
+            result.station.id, result.station.name, result.distance_km,
         );
     }
     Ok(())

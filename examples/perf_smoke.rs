@@ -1,4 +1,4 @@
-﻿//! Pre/post-refactor performance smoke test.
+//! Pre/post-refactor performance smoke test.
 //!
 //! Emits one JSON object per line. Task 0 of the v2 refactor captures the
 //! `pre-v2` numbers from the old bulk API with this harness.
@@ -180,10 +180,7 @@ async fn filter_collect(client: &Meteostat) -> Result<(), Box<dyn Error>> {
 
         let start = Instant::now();
         let daily = client.daily().station(STATION).year(YEAR).call().await?;
-        let _ = daily
-            .get_range(daily_start, daily_end)?
-            .frame
-            .collect()?;
+        let _ = daily.get_range(daily_start, daily_end)?.frame.collect()?;
         daily_runs.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     emit("hourly.filter_collect", hourly_runs, 0);

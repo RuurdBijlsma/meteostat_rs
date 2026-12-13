@@ -84,8 +84,7 @@ impl<'a> MonthlyClient<'a> {
         &self,
         #[builder(start_fn)] station: &str,
         year: Option<i32>,
-        #[builder(with = |start: i32, end: i32| (start, end))]
-        year_range: Option<(i32, i32)>,
+        #[builder(with = |start: i32, end: i32| (start, end))] year_range: Option<(i32, i32)>,
     ) -> Result<MonthlyLazyFrame, MeteostatError> {
         let years = resolve_years(year, year_range, false)?;
         let frame = self
@@ -150,8 +149,7 @@ impl<'a> MonthlyClient<'a> {
         max_distance_km: Option<f64>,
         station_limit: Option<usize>,
         year: Option<i32>,
-        #[builder(with = |start: i32, end: i32| (start, end))]
-        year_range: Option<(i32, i32)>,
+        #[builder(with = |start: i32, end: i32| (start, end))] year_range: Option<(i32, i32)>,
     ) -> Result<MonthlyLazyFrame, MeteostatError> {
         let years = resolve_years(year, year_range, false)?;
         let frame = self
@@ -205,7 +203,10 @@ mod tests {
             .get_for_period(Year(2023))?
             .frame
             .collect()?;
-        assert!(data.height() > 0, "Expected > 0 rows of monthly data for 2023");
+        assert!(
+            data.height() > 0,
+            "Expected > 0 rows of monthly data for 2023"
+        );
         Ok(())
     }
 

@@ -8,6 +8,7 @@ async fn main() -> Result<(), MeteostatError> {
     let data = client
         .hourly()
         .station(berlin_station_id)
+        .year(2023)
         .call()
         .await?
         .frame

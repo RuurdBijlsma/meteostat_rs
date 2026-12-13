@@ -10,12 +10,12 @@
 
 ![Example Plot showing Daily Temperature Averages, Min, and Max for De Bilt (2023).](https://raw.githubusercontent.com/RuurdBijlsma/meteostat_rs/main/.github/screenshots/temp_plot.png)
 
-This crate provides a convenient asynchronous Rust interface for accessing historical weather and climate data
-from [Meteostat](https://meteostat.net/), leveraging their publicly available **bulk data interface**. It allows
+This crate provides a convenient asynchronous Rust interface for accessing historical weather data from
+[Meteostat](https://meteostat.net/), using their public station data files. It allows
 fetching data for thousands of weather stations worldwide.
 
 > **Meteostat is a free and open provider of weather & climate data.** They collect, process, and provide the data. This
-> crate is a Rust client for their bulk API. Please consider supporting Meteostat: [**Donate to Meteostat
+> crate is a Rust client for their public data files. Please consider supporting Meteostat: [**Donate to Meteostat
 **](https://meteostat.net/en/patrons).
 
 Access yesterday's temperatures or discover weather from centuries ago, directly from your Rust application.
@@ -24,21 +24,22 @@ Access yesterday's temperatures or discover weather from centuries ago, directly
 
 * **Fetch by Station ID or Location:** Initiate requests via frequency-specific clients (`client.hourly()`,
   `client.daily()`, etc.) and specify either `.station("ID")` or `.location(LatLon)`.
+* **Pick the Years:** Hourly and daily requests take `.year(2023)` or `.year_range(2020, 2023)` and download only those
+  years. Monthly requests take the same filters as an output filter.
 * **Find Nearby Stations:** Search for stations near coordinates using `client.find_stations()`, optionally filtering by
-  distance and data availability (inventory).
+  distance.
 * **Multiple Frequencies:**
-    * [Hourly](https://dev.meteostat.net/bulk/hourly.html#endpoints)
-    * [Daily](https://dev.meteostat.net/bulk/daily.html)
-    * [Monthly](https://dev.meteostat.net/bulk/monthly.html)
-    * [Climate Normals](https://dev.meteostat.net/bulk/normals.html)
+    * [Hourly](https://dev.meteostat.net/api/stations/hourly.html)
+    * [Daily](https://dev.meteostat.net/api/stations/daily.html)
+    * [Monthly](https://dev.meteostat.net/api/stations/monthly.html)
 * **Efficient Data Handling with Polars:** Returns data as wrappers around [Polars](https://pola.rs/) **`LazyFrame`s** (
   e.g., `HourlyLazyFrame`), enabling powerful, memory-efficient filtering and manipulation *before* collecting results.
 * **Convenient Filtering:** Frame wrappers provide methods for easy filtering by date, year, month, or datetime ranges (
   e.g., `daily_lazy.get_for_period(Year(2023))`).
 * **Collect to Structs or `DataFrame`:** Easily convert filtered data into `Vec<Struct>` (e.g., `Vec<Hourly>`), single
   `Struct`s (e.g., `Daily`), or Polars `DataFrame`s.
-* **Automatic Caching:** Downloads and caches station metadata and weather data files locally to speed up subsequent
-  requests and reduce load on Meteostat's servers.
+* **Automatic Caching:** Downloads and caches station metadata and weather data per station and year to speed up
+  subsequent requests and reduce load on Meteostat's servers.
 * **Asynchronous:** Built with `tokio` for non-blocking I/O.
 
 ## Installation
@@ -51,12 +52,11 @@ cargo add meteostat
 
 ## Quick Start
 
-Fetch hourly and daily weather data for a specific location:
+Fetch hourly and daily weather data for a specific year and location:
 
 ```rust
 use meteostat::{Meteostat, LatLon, MeteostatError, Year};
-use polars::prelude::*;
-use chrono::{NaiveDate};
+use chrono::NaiveDate;
 
 #[tokio::main]
 async fn main() -> Result<(), MeteostatError> {
@@ -68,6 +68,7 @@ async fn main() -> Result<(), MeteostatError> {
     let hourly_vec = client
         .hourly()
         .location(location)
+        .year(2023) // Required in practice: the year to download
         .call()
         .await? // Returns `HourlyLazyFrame`
         .get_for_period(period)? // Filter for the specific date
@@ -82,6 +83,7 @@ async fn main() -> Result<(), MeteostatError> {
     let daily_df = client
         .daily()
         .location(location)
+        .year(2023) // Only 2023 is downloaded
         .call()
         .await? // Returns `DailyLazyFrame`
         .get_for_period(Year(2023))? // Filter for the year 2023
@@ -99,18 +101,18 @@ async fn main() -> Result<(), MeteostatError> {
 
 ```output
 Fetched 24 hourly records.
-First hourly record: Hourly { datetime: 2023-09-01T00:00:00Z, temperature: Some(12.7), dew_point: Some(12.1), relative_humidity: Some(96), precipitation: Some(0.0), snow: None, wind_direction: Some(150), wind_speed: Some(7.2), peak_wind_gust: Some(9.3), pressure: Some(1011.5), sunshine_minutes: None, condition: Some(Overcast) }
+First hourly record: Hourly { datetime: 2023-09-01T00:00:00Z, temperature: Some(12.7), relative_humidity: Some(96), precipitation: Some(0.0), snow: None, wind_direction: Some(150), wind_speed: Some(7.2), peak_wind_gust: Some(9.3), pressure: Some(1011.5), sunshine_minutes: None, cloud_cover: Some(8), condition: Some(Overcast) }
 Daily data for 2023 (DataFrame):
-shape: (3, 11)
-┌────────────┬──────┬──────┬──────┬───┬──────┬──────┬────────┬──────┐
-│ date       ┆ tavg ┆ tmin ┆ tmax ┆ … ┆ wspd ┆ wpgt ┆ pres   ┆ tsun │
-│ ---        ┆ ---  ┆ ---  ┆ ---  ┆   ┆ ---  ┆ ---  ┆ ---    ┆ ---  │
-│ date       ┆ f64  ┆ f64  ┆ f64  ┆   ┆ f64  ┆ f64  ┆ f64    ┆ i64  │
-╞════════════╪══════╪══════╪══════╪═══╪══════╪══════╪════════╪══════╡
-│ 2023-01-01 ┆ 12.6 ┆ 10.4 ┆ 15.6 ┆ … ┆ 20.1 ┆ 53.7 ┆ 1011.1 ┆ null │
-│ 2023-01-02 ┆ 9.1  ┆ 4.3  ┆ 12.8 ┆ … ┆ 12.6 ┆ 27.8 ┆ 1014.9 ┆ null │
-│ 2023-01-03 ┆ 6.1  ┆ 1.1  ┆ 9.1  ┆ … ┆ 14.0 ┆ 44.5 ┆ 1024.3 ┆ null │
-└────────────┴──────┴──────┴──────┴───┴──────┴──────┴────────┴──────┘
+shape: (3, 12)
+┌────────────┬──────┬──────┬──────┬───┬──────┬────────┬──────┬──────┐
+│ date       ┆ tavg ┆ tmin ┆ tmax ┆ … ┆ wpgt ┆ pres   ┆ tsun ┆ cldc │
+│ ---        ┆ ---  ┆ ---  ┆ ---  ┆   ┆ ---  ┆ ---    ┆ ---  ┆ ---  │
+│ date       ┆ f64  ┆ f64  ┆ f64  ┆   ┆ f64  ┆ f64    ┆ i64  ┆ i64  │
+╞════════════╪══════╪══════╪══════╪═══╪══════╪════════╪══════╪══════╡
+│ 2023-01-01 ┆ 12.6 ┆ 10.4 ┆ 15.6 ┆ … ┆ 53.7 ┆ 1011.1 ┆ null ┆ 8    │
+│ 2023-01-02 ┆ 9.1  ┆ 4.3  ┆ 12.8 ┆ … ┆ 27.8 ┆ 1014.9 ┆ null ┆ 7    │
+│ 2023-01-03 ┆ 6.1  ┆ 1.1  ┆ 9.1  ┆ … ┆ 44.5 ┆ 1024.3 ┆ null ┆ 7    │
+└────────────┴──────┴──────┴──────┴───┴──────┴────────┴──────┴──────┘
 ```
 
 </details>
@@ -126,30 +128,26 @@ You can search for weather stations near a specific geographical location. This 
 station ID.
 
 ```rust
-use meteostat::{Meteostat, MeteostatError, LatLon, InventoryRequest, Frequency, RequiredData};
+use meteostat::{Meteostat, MeteostatError, LatLon};
 
 #[tokio::main]
 async fn main() -> Result<(), MeteostatError> {
     let client = Meteostat::new().await?;
     let nyc = LatLon(40.7128, -74.0060);
 
-    // Find the 3 closest stations within 100km of NYC
-    // that have reported *any* Daily data.
-    let inventory_req = InventoryRequest::new(Frequency::Daily, RequiredData::Any);
-
+    // Find the 3 closest stations within 100km of NYC.
     let stations = client.find_stations()
         .location(nyc)
         .max_distance_km(100.0)
         .station_limit(3)
-        .inventory_request(inventory_req)
         .call()
         .await?;
 
     println!("Found {} stations near NYC matching criteria:", stations.len());
     for result in stations {
-        println!("  - ID: {}, Name: {:?}, Distance: {:.1}km",
+        println!("  - ID: {}, Name: {}, Distance: {:.1}km",
                  result.station.id,
-                 result.station.name.get("en"),
+                 result.station.name,
                  result.distance_km
         );
     }
@@ -162,9 +160,9 @@ async fn main() -> Result<(), MeteostatError> {
 
 ```output
 Found 3 stations near NYC matching criteria:
-  - ID: KJRB0, Name: Some("New York / Wall Street"), Distance: 1.3km
-  - ID: 72502, Name: Some("Newark Airport"), Distance: 3.3km
-  - ID: KNYC0, Name: Some("New York City / Yorkville"), Distance: 8.0km
+  - ID: KJRB0, Name: New York / Wall Street, Distance: 1.3km
+  - ID: 72502, Name: Newark Airport, Distance: 3.3km
+  - ID: KNYC0, Name: New York City / Yorkville, Distance: 8.0km
 ```
 
 </details>
@@ -174,8 +172,11 @@ Once you have a station ID (e.g., from `stations.first().unwrap().station.id`), 
 
 ### Working with Data: LazyFrames, Filtering, and Collection
 
-All weather data fetching methods (e.g., `client.daily().station("ID").call().await?`) return a specific wrapper struct
-like `DailyLazyFrame`, `HourlyLazyFrame`, etc. These wrappers contain a Polars `LazyFrame`.
+All weather data fetching methods (e.g., `client.daily().station("ID").year(2023).call().await?`) return a specific
+wrapper struct like `DailyLazyFrame`, `HourlyLazyFrame`, etc. These wrappers contain a Polars `LazyFrame`.
+
+The year you pass to `.year()` (or each year of `.year_range()`) is what gets downloaded; the wrapper then holds only
+that data. Monthly data is a single file covering all years, so its year filters apply to the output only.
 
 This design allows you to:
 
@@ -209,6 +210,7 @@ async fn main() -> Result<(), MeteostatError> {
     let daily_data = client
         .daily()
         .location(LatLon(52.520008, 13.404954))
+        .year(2023)
         .call()
         .await? // DailyLazyFrame
         .get_at(specific_date)? // Filter for the specific date
@@ -229,33 +231,37 @@ async fn main() -> Result<(), MeteostatError> {
   "average_temperature": 9.7,
   "minimum_temperature": 9.2,
   "maximum_temperature": 10.5,
+  "relative_humidity": 96,
   "precipitation": null,
   "snow": null,
-  "wind_direction": 53,
   "wind_speed": 10.1,
   "peak_wind_gust": 29.6,
   "pressure": 994.9,
-  "sunshine_minutes": null
+  "sunshine_minutes": 8,
+  "cloud_cover": 8
 }
 ```
 
 </details>
 
-Refer to the documentation for `HourlyLazyFrame`, `DailyLazyFrame`, `MonthlyLazyFrame`, and `ClimateLazyFrame` for all
+Refer to the documentation for `HourlyLazyFrame`, `DailyLazyFrame`, and `MonthlyLazyFrame` for all
 available filtering and collection methods.
 
 ### Caching
 
 The crate automatically caches downloaded data to minimize redundant downloads:
 
-* **Station Metadata:** The global list of stations is downloaded once.
-* **Weather Data:** Individual station data files are cached per station and frequency.
-    * When you request data newer than the age of the cache (with `.required_data`), the cache will automatically
-      refresh.
-    * The cache can also be manually refreshed.
+* **Station Metadata:** `stations.parquet` is downloaded once and cached for 24 hours.
+* **Weather Data:** Cached per station, frequency, and year:
+    * `hourly-{station}-{year}.parquet` and `daily-{station}-{year}.parquet` — past years are immutable, so they are
+      cached forever; the current year is refreshed after 1 hour.
+    * `monthly-{station}.parquet` — one file per station, refreshed after 24 hours.
 
 Cache files are stored in your system's standard cache directory. Customize this with
 `Meteostat::with_cache_folder(path)`.
+
+**Migrating from 0.4.x:** the cache layout changed. On first start, a `cache_version` marker makes the crate delete the
+old cache files once, so a 0.5.0 upgrade starts clean. No manual cleanup is needed.
 
 ## Example: Plotting Data
 
@@ -279,6 +285,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let weather_data: DataFrame = meteostat
         .daily()
         .location(location)
+        .year(2023)
         .call()
         .await?
         .get_for_period(Year(2023))?
@@ -317,7 +324,7 @@ fn plot_temperature(dataset: &DataFrame) {
 ## Data Source and Attribution
 
 * All weather data is sourced from **[Meteostat](https://meteostat.net/)**.
-* This crate uses Meteostat's **free bulk data interface**. No API key is required.
+* This crate uses Meteostat's **free public data files**. No API key is required.
 
 ## API Documentation
 

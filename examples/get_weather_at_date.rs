@@ -10,6 +10,7 @@ async fn main() -> Result<(), MeteostatError> {
     let daily_data = client
         .daily()
         .location(LatLon(52.520008, 13.404954))
+        .year(2023)
         .call()
         .await? // DailyLazyFrame
         .get_at(specific_date)? // Filter for the specific date

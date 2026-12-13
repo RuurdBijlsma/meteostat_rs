@@ -26,6 +26,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let weather_data = client
         .daily()
         .location(location)
+        .year(2023)
         .call()
         .await?
         .get_for_period(Year(2023))?

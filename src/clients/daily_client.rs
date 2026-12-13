@@ -86,8 +86,7 @@ impl<'a> DailyClient<'a> {
         &self,
         #[builder(start_fn)] station: &str,
         year: Option<i32>,
-        #[builder(with = |start: i32, end: i32| (start, end))]
-        year_range: Option<(i32, i32)>,
+        #[builder(with = |start: i32, end: i32| (start, end))] year_range: Option<(i32, i32)>,
     ) -> Result<DailyLazyFrame, MeteostatError> {
         let years = resolve_years(year, year_range, true)?;
         // Internal call to the main client's data fetching logic for a specific station
@@ -155,8 +154,7 @@ impl<'a> DailyClient<'a> {
         max_distance_km: Option<f64>,            // Optional builder arg
         station_limit: Option<usize>,            // Optional builder arg
         year: Option<i32>,                       // Optional builder arg
-        #[builder(with = |start: i32, end: i32| (start, end))]
-        year_range: Option<(i32, i32)>, // Optional builder arg
+        #[builder(with = |start: i32, end: i32| (start, end))] year_range: Option<(i32, i32)>, // Optional builder arg
     ) -> Result<DailyLazyFrame, MeteostatError> {
         let years = resolve_years(year, year_range, true)?;
         // Internal call to the main client's data fetching logic for a location

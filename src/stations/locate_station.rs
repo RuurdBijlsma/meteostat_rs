@@ -81,7 +81,8 @@ impl StationLocator {
             .map_err(|e| LocateStationError::NetworkRequest(DATA_URL.to_string(), e))?;
 
         let stations = task::spawn_blocking(move || {
-            let mut temp = tempfile::NamedTempFile::new().map_err(LocateStationError::DownloadIo)?;
+            let mut temp =
+                tempfile::NamedTempFile::new().map_err(LocateStationError::DownloadIo)?;
             temp.write_all(&bytes)
                 .map_err(LocateStationError::DownloadIo)?;
             temp.flush().map_err(LocateStationError::DownloadIo)?;

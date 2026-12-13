@@ -188,8 +188,7 @@ impl FrameFetcher {
             }),
             1 => Ok(frames.pop().expect("length checked")),
             _ => {
-                concat(frames, UnionArgs::default())
-                    .map_err(WeatherDataError::DataFrameProcessing)
+                concat(frames, UnionArgs::default()).map_err(WeatherDataError::DataFrameProcessing)
             }
         }
     }
@@ -269,8 +268,7 @@ fn is_stale(
     match frequency {
         Frequency::Hourly | Frequency::Daily => {
             let current_year = DateTime::<Utc>::from(now).year();
-            year.is_some_and(|year| year == current_year)
-                && age > Duration::from_secs(60 * 60)
+            year.is_some_and(|year| year == current_year) && age > Duration::from_secs(60 * 60)
         }
         Frequency::Monthly => age > Duration::from_secs(24 * 60 * 60),
     }
@@ -359,10 +357,7 @@ mod tests {
             .await
             .err()
             .expect("expected an error");
-        assert!(matches!(
-            error,
-            WeatherDataError::NoData { year: None, .. }
-        ));
+        assert!(matches!(error, WeatherDataError::NoData { year: None, .. }));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -407,7 +402,10 @@ mod tests {
             .unwrap();
         let collected = frame.collect().unwrap();
         assert_eq!(collected.height(), 2);
-        assert_eq!(collected.column("year").unwrap().i64().unwrap().get(0), Some(2021));
+        assert_eq!(
+            collected.column("year").unwrap().i64().unwrap().get(0),
+            Some(2021)
+        );
     }
 
     #[test]
@@ -416,11 +414,36 @@ mod tests {
         let now_system: SystemTime = now.into();
         let aged = |minutes: u64| now_system - Duration::from_secs(minutes * 60);
 
-        assert!(!is_stale(aged(59), Frequency::Hourly, Some(2024), now_system));
-        assert!(is_stale(aged(61), Frequency::Hourly, Some(2024), now_system));
-        assert!(!is_stale(aged(60 * 24 * 365), Frequency::Daily, Some(2023), now_system));
-        assert!(!is_stale(aged(23 * 60), Frequency::Monthly, None, now_system));
-        assert!(is_stale(aged(25 * 60), Frequency::Monthly, None, now_system));
+        assert!(!is_stale(
+            aged(59),
+            Frequency::Hourly,
+            Some(2024),
+            now_system
+        ));
+        assert!(is_stale(
+            aged(61),
+            Frequency::Hourly,
+            Some(2024),
+            now_system
+        ));
+        assert!(!is_stale(
+            aged(60 * 24 * 365),
+            Frequency::Daily,
+            Some(2023),
+            now_system
+        ));
+        assert!(!is_stale(
+            aged(23 * 60),
+            Frequency::Monthly,
+            None,
+            now_system
+        ));
+        assert!(is_stale(
+            aged(25 * 60),
+            Frequency::Monthly,
+            None,
+            now_system
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -437,7 +460,10 @@ mod tests {
             tokio::fs::write(dir.path().join(name), b"x").await.unwrap();
         }
 
-        fetcher.clear_cache("0624", Frequency::Hourly).await.unwrap();
+        fetcher
+            .clear_cache("0624", Frequency::Hourly)
+            .await
+            .unwrap();
         assert!(!dir.path().join("hourly-0624-2020.parquet").exists());
         assert!(!dir.path().join("hourly-0624-2021.parquet").exists());
         assert!(dir.path().join("hourly-06240-2020.parquet").exists());
