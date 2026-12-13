@@ -1,19 +1,16 @@
 //! The main entry point for interacting with the Meteostat API client.
 //!
 //! Provides methods to configure the client (e.g., cache location) and access
-//! different types of weather data (hourly, daily, monthly, climate normals)
+//! different types of weather data (hourly, daily, monthly)
 //! either by station ID or by geographical location.
 
 use crate::stations::locate_station::{StationLocator, RKYV_CACHE_FILE_NAME};
 use crate::types::station::StationWithDistance;
-use crate::utils::{ensure_cache_dir_exists, get_cache_dir};
-use crate::weather_data::frame_fetcher::FrameFetcher;
-use crate::RequiredData::Any;
-use crate::{
-    ClimateClient, DailyClient, Frequency, HourlyClient, MeteostatError, MonthlyClient,
-    RequiredData,
-};
+use crate::utils::{ensure_cache_dir_exists, get_cache_dir, migrate_cache};
+use crate::weather_data::frame_fetcher::{FrameFetcher, YearSpan};
+use crate::{DailyClient, Frequency, HourlyClient, MeteostatError, MonthlyClient};
 use bon::bon;
+use chrono::{Datelike, Utc};
 use polars::prelude::LazyFrame;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -41,37 +38,30 @@ impl LatLon {
     }
 }
 
-/// Represents criteria for filtering weather stations based on their data inventory.
+/// Resolves `.year_range()` / `.year()` into one requested span.
 ///
-/// Used in conjunction with [`Meteostat::find_stations`] to find stations that
-/// report having data for a specific frequency and meeting certain data coverage requirements.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InventoryRequest {
-    /// The required data frequency (e.g., Hourly, Daily).
-    frequency: Frequency,
-    /// The specific data coverage requirement (e.g., Any, FullYear(2023)).
-    required_data: RequiredData,
-}
-
-impl InventoryRequest {
-    /// Creates a new inventory request.
-    ///
-    /// # Arguments
-    ///
-    /// * `frequency` - The desired data [`Frequency`].
-    /// * `required_data` - The [`RequiredData`] criteria for data coverage.
-    #[must_use]
-    pub const fn new(frequency: Frequency, required_data: RequiredData) -> Self {
-        Self {
-            frequency,
-            required_data,
-        }
+/// `year_range` wins over `year`; only the clients that need a default
+/// (`hourly`, `daily`) pass `default_current = true`, which falls back to the
+/// current UTC year.
+pub fn resolve_years(
+    year: Option<i32>,
+    year_range: Option<(i32, i32)>,
+    default_current: bool,
+) -> Result<Option<YearSpan>, MeteostatError> {
+    match year_range {
+        Some((start, end)) if start > end => Err(MeteostatError::InvalidYearRange { start, end }),
+        Some((start, end)) => Ok(Some(YearSpan { start, end })),
+        None => match year {
+            Some(year) => Ok(Some(YearSpan::single(year))),
+            None if default_current => Ok(Some(YearSpan::single(Utc::now().year()))),
+            None => Ok(None),
+        },
     }
 }
 
 /// The main client struct for accessing Meteostat data.
 ///
-/// Provides methods to fetch weather data (hourly, daily, monthly, climate)
+/// Provides methods to fetch weather data (hourly, daily, monthly)
 /// and find weather stations. Handles data caching internally.
 ///
 /// Create instances using [`Meteostat::new`] or [`Meteostat::with_cache_folder`].
@@ -132,6 +122,9 @@ impl Meteostat {
         ensure_cache_dir_exists(&cache_folder)
             .await
             .map_err(|e| MeteostatError::CacheDirCreation(cache_folder.clone(), e))?;
+        migrate_cache(&cache_folder)
+            .await
+            .map_err(|e| MeteostatError::CacheMigration(cache_folder.clone(), e))?;
 
         // Initialize components
         Ok(Self {
@@ -263,41 +256,14 @@ impl Meteostat {
         MonthlyClient::new(self)
     }
 
-    /// Prepares a request builder for fetching climate normals data.
-    ///
-    /// Returns a [`ClimateClient`] which allows specifying a station ID or location
-    /// and optional parameters before executing the request.
-    ///
-    /// # Returns
-    ///
-    /// A [`ClimateClient`] associated with this `Meteostat` instance.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use meteostat::{Meteostat, MeteostatError, LatLon};
-    /// # #[tokio::main]
-    /// # async fn main() -> Result<(), MeteostatError> {
-    /// let client = Meteostat::new().await?;
-    ///
-    /// // Get climate normals for station "10382" (Berlin-Tegel)
-    /// let climate_data = client.climate().station("10382").call().await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub const fn climate(&self) -> ClimateClient<'_> {
-        ClimateClient::new(self)
-    }
-
     /// Finds weather stations near a given geographical location.
     ///
-    /// Allows filtering by maximum distance, number of stations, and data inventory requirements.
+    /// Allows filtering by maximum distance and number of stations.
     /// Uses a builder pattern for optional parameters.
     ///
     /// # Arguments (Builder Methods)
     ///
     /// * `.location(LatLon)`: **Required.** The geographical coordinate [`LatLon`] around which to search.
-    /// * `.inventory_request(InventoryRequest)`: *Optional.* Filters stations based on reported data availability using an [`InventoryRequest`].
     /// * `.max_distance_km(f64)`: *Optional.* The maximum search radius in kilometers. Defaults to `50.0`.
     /// * `.station_limit(usize)`: *Optional.* The maximum number of stations to return, sorted by distance. Defaults to `5`.
     ///
@@ -315,27 +281,23 @@ impl Meteostat {
     /// # Example
     ///
     /// ```no_run
-    /// use meteostat::{Meteostat, MeteostatError, LatLon, InventoryRequest, Frequency, RequiredData};
+    /// use meteostat::{Meteostat, MeteostatError, LatLon};
     ///
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), MeteostatError> {
     /// let client = Meteostat::new().await?;
     /// let nyc = LatLon(40.7128, -74.0060);
     ///
-    /// // Find the 3 closest stations within 100km of NYC
-    /// // that have reported *any* Daily data.
-    /// let inventory_req = InventoryRequest::new(Frequency::Daily, RequiredData::Any);
-    ///
+    /// // Find the 3 closest stations within 100km of NYC.
     /// let stations = client.find_stations()
     ///     .location(nyc)
     ///     .max_distance_km(100.0)
     ///     .station_limit(3)
-    ///     .inventory_request(inventory_req)
     ///     .call();
     ///
-    /// println!("Found {} stations near NYC matching criteria:", stations.len());
+    /// println!("Found {} stations near NYC:", stations.len());
     /// for result in stations {
-    ///     println!("  - ID: {}, Name: {:?}, Distance: {}", result.station.id, result.station.name.get("en"), result.distance_km);
+    ///     println!("  - ID: {}, Name: {:?}, Distance: {}", result.station.id, result.station.name, result.distance_km);
     /// }
     /// # Ok(())
     /// # }
@@ -344,7 +306,6 @@ impl Meteostat {
     pub fn find_stations(
         &self,
         location: LatLon,
-        inventory_request: Option<InventoryRequest>,
         max_distance_km: Option<f64>,
         station_limit: Option<usize>,
     ) -> Vec<StationWithDistance> {
@@ -352,19 +313,10 @@ impl Meteostat {
         let max_distance_km = max_distance_km.unwrap_or(50.0);
         let station_limit = station_limit.unwrap_or(5); // Default limit for find_stations
 
-        let (freq_option, date_option) = inventory_request.map_or((None, None), |req| {
-            (Some(req.frequency), Some(req.required_data))
-        });
-
         // Perform the query using the station locator
-        let stations_with_distance = self.station_locator.query(
-            location.0,
-            location.1,
-            station_limit,
-            max_distance_km,
-            freq_option,
-            date_option,
-        );
+        let stations_with_distance =
+            self.station_locator
+                .query(location.0, location.1, station_limit, max_distance_km);
 
         // Extract stations and discard distances
         stations_with_distance
@@ -387,7 +339,7 @@ impl Meteostat {
     ///
     /// * `station` - The ID of the weather station.
     /// * `frequency` - The desired data [`Frequency`].
-    /// * `required_data` - (optional) Make sure cache isn't older than requested date.
+    /// * `years` - The requested year span, or `None` for the provider default.
     ///
     /// # Returns
     ///
@@ -403,10 +355,10 @@ impl Meteostat {
         &self,
         station: &str,
         frequency: Frequency,
-        required_data: Option<RequiredData>,
+        years: Option<YearSpan>,
     ) -> Result<LazyFrame, MeteostatError> {
         self.fetcher
-            .get_cache_lazyframe(station, frequency, required_data.unwrap_or(Any))
+            .get_cache_lazyframe(station, frequency, years)
             .await
             .map_err(MeteostatError::from) // Converts WeatherDataError
     }
@@ -422,8 +374,8 @@ impl Meteostat {
     /// * `location` - The target [`LatLon`].
     /// * `frequency` - The desired data [`Frequency`].
     /// * `max_distance_km` - *Optional.* Max search radius. Defaults to `50.0`.
-    /// * `station_limit` - *Optional.* Max number of *candidate stations* to query. Defaults to `1`.
-    /// * `required_data` - *Optional.* Filter candidate stations by [`RequiredData`].
+    /// * `station_limit` - *Optional.* Max number of *candidate stations* to query. Defaults to `3`.
+    /// * `years` - *Optional.* The requested year span, or `None` for the provider default.
     ///
     /// # Returns
     ///
@@ -444,22 +396,17 @@ impl Meteostat {
         frequency: Frequency,
         max_distance_km: Option<f64>,
         station_limit: Option<usize>,
-        required_data: Option<RequiredData>,
+        years: Option<YearSpan>,
     ) -> Result<LazyFrame, MeteostatError> {
         // Note: Defaults applied here if builder methods not called.
         let max_distance_km = max_distance_km.unwrap_or(50.0);
-        // Default limit for *candidate stations to try* in from_location is 1.
-        let station_limit = station_limit.unwrap_or(1);
+        // Default limit for *candidate stations to try* in from_location is 3.
+        let station_limit = station_limit.unwrap_or(3);
 
         // Query for candidate stations
-        let stations = self.station_locator.query(
-            location.0,
-            location.1,
-            station_limit, // Limit the number of candidates fetched
-            max_distance_km,
-            Some(frequency), // Always filter by frequency for from_location
-            required_data,   // Apply optional date/inventory filter
-        );
+        let stations =
+            self.station_locator
+                .query(location.0, location.1, station_limit, max_distance_km);
 
         // Handle case where no stations are found matching the criteria
         if stations.is_empty() {
@@ -476,7 +423,7 @@ impl Meteostat {
         for (station, _) in &stations {
             match self
                 .fetcher
-                .get_cache_lazyframe(&station.id, frequency, required_data.unwrap_or(Any))
+                .get_cache_lazyframe(&station.id, frequency, years)
                 .await
             {
                 Ok(lazy_frame) => {
@@ -634,8 +581,8 @@ impl Meteostat {
     /// Clears all cached weather data files (`.parquet` files).
     ///
     /// Iterates through the cache directory and removes all files ending with the
-    /// `.parquet` extension. This effectively deletes all cached hourly, daily, monthly,
-    /// and climate normal data. The station list cache (`stations_lite.bin`) is **not** removed
+    /// `.parquet` extension. This effectively deletes all cached hourly, daily, and
+    /// monthly data. The station list cache (`stations_lite.bin`) is **not** removed
     /// by this method. Also clears the in-memory cache of the `FrameFetcher`.
     ///
     /// # Returns
@@ -765,10 +712,20 @@ mod tests {
         LatLon(52.520_008, 13.404_954)
     }
 
-    /// Helper function to check if a cache file exists
+    /// Helper function to check if a cache file exists for a station.
+    ///
+    /// Hourly/daily use `{frequency}-{station}-{year}.parquet`, monthly uses
+    /// `monthly-{station}.parquet`, so match on the station prefix.
     fn cache_file_exists(cache_dir: &Path, station: &str, frequency: Frequency) -> bool {
-        let file = cache_dir.join(format!("{}-{}.parquet", frequency.path_segment(), station));
-        file.exists()
+        let prefix = format!("{}-{station}", frequency.path_segment());
+        let Ok(entries) = std::fs::read_dir(cache_dir) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(&prefix) && name.ends_with(".parquet")
+        })
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -830,33 +787,29 @@ mod tests {
         // --- Clear all cache (async operation) ---
         client.clear_weather_data_cache().await?;
 
-        // --- Verify directory is empty except for stations file (sync version) ---
-        let mut file_count = 0;
+        // --- Verify no parquet files remain, station list and marker stay ---
         let mut stations_file_found = false;
-        let stations_filename = OsStr::new(RKYV_CACHE_FILE_NAME); // Define expected filename
+        let stations_filename = OsStr::new(RKYV_CACHE_FILE_NAME);
 
-        // Iterate through the directory synchronously
         for entry_result in fs::read_dir(&cache_path)? {
-            let entry = entry_result?; // Propagate IO errors
+            let entry = entry_result?;
             let path = entry.path();
 
             if path.is_file() {
-                file_count += 1;
+                assert_ne!(
+                    path.extension(),
+                    Some(OsStr::new("parquet")),
+                    "Weather data cache should be cleared"
+                );
                 if entry.file_name() == stations_filename {
                     stations_file_found = true;
                 }
-                println!("Found file after clear: {path:?}"); // Debug print
             }
         }
 
-        // --- Assertions ---
-        assert_eq!(
-            file_count, 1,
-            "Expected exactly one file to remain after clearing."
-        );
         assert!(
             stations_file_found,
-            "The remaining file should be 'stations_lite.bin'."
+            "The station list cache should survive weather data clearing."
         );
 
         // Optional: Double check the path directly (redundant but sometimes helpful)
@@ -909,11 +862,7 @@ mod tests {
         );
         println!("Found {} stations (default limit 5):", stations.len());
         for result in stations.iter().take(5) {
-            println!(
-                "  - {} ({:?})",
-                result.station.id,
-                result.station.name.get("en")
-            );
+            println!("  - {} ({:?})", result.station.id, result.station.name);
         }
         Ok(())
     }
@@ -937,11 +886,7 @@ mod tests {
         );
         println!("Found {} stations (limit {}):", stations.len(), limit);
         for result in &stations {
-            println!(
-                "  - {} ({:?})",
-                result.station.id,
-                result.station.name.get("en")
-            );
+            println!("  - {} ({:?})", result.station.id, result.station.name);
         }
         Ok(())
     }
@@ -961,49 +906,10 @@ mod tests {
         // Might still find stations, but possibly fewer than default distance
         println!("Found {} stations within {} km:", stations.len(), max_dist);
         for result in &stations {
-            println!(
-                "  - {} ({:?})",
-                result.station.id,
-                result.station.name.get("en")
-            );
+            println!("  - {} ({:?})", result.station.id, result.station.name);
         }
         // We can't easily assert the *exact* number, just that the call works.
         assert!(stations.len() <= 5); // Still respects default limit
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_find_stations_with_inventory_request() -> Result<(), MeteostatError> {
-        let client = Meteostat::new().await?;
-        let location = berlin_location();
-
-        // Request stations with Daily data covering the year 2022
-        let inventory_req = InventoryRequest::new(Frequency::Daily, RequiredData::FullYear(2022));
-
-        let stations = client
-            .find_stations()
-            .location(location)
-            .inventory_request(inventory_req)
-            .call();
-
-        assert!(
-            !stations.is_empty(),
-            "Should find stations near Berlin with daily data for 2022"
-        );
-        assert!(stations.len() <= 5); // Default limit
-        println!(
-            "Found {} stations with Daily data for 2022:",
-            stations.len()
-        );
-        for result in &stations {
-            println!(
-                "  - {} ({:?})",
-                result.station.id,
-                result.station.name.get("en")
-            );
-        }
-        // A more robust test would involve checking the inventory details of the returned stations,
-        // but that requires parsing the station metadata more deeply.
         Ok(())
     }
 
@@ -1061,58 +967,27 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_data_from_location_station_found_but_no_data_error() -> Result<(), MeteostatError>
-    {
-        // This test is harder to make deterministic without knowing specific station data gaps
-        // or using mocking. We'll try requesting data for a likely available station
-        // but with a RequiredData filter that *might* not be met by the *closest* station,
-        // potentially forcing it to try others and maybe fail.
-
+    async fn test_data_from_location_missing_year() -> Result<(), MeteostatError> {
         let client = Meteostat::new().await?;
         let location = berlin_location(); // Berlin
 
-        // Request hourly data, but require it covers a specific *future* year
-        // This data *won't* exist yet.
-        let future_req = RequiredData::FullYear(2100);
-
+        // 1800 has no data for any station, so every candidate 404s.
         let result = client
             .hourly()
             .location(location)
-            // Add the requirement for non-existent data
-            .required_data(future_req)
-            // Try only the very closest station(s)
+            .year(1800)
             .station_limit(1) // limit candidates checked by data_from_location
             .call()
             .await;
 
-        // We expect this to fail because although stations are nearby,
-        // none will satisfy the RequiredData filter for year 2100.
-        // The specific error could be NoStationWithinRadius (if the filter eliminates all candidates)
-        // OR NoDataFoundForNearbyStations (if candidates exist but data fetch fails for other reasons
-        // after filtering, though this is less likely path for *this* specific setup).
-        // The most likely outcome of the `station_locator.query` with an impossible date requirement
-        // is that it returns *no* stations matching the criteria, leading to NoStationWithinRadius.
-
         assert!(result.is_err());
         let err = result.err().unwrap();
-        println!("Expected error for future data requirement: {err:?}");
+        println!("Expected error for missing year: {err:?}");
 
-        match err {
-            // This is the most likely error because the query itself finds no stations meeting the criteria
-            MeteostatError::NoStationWithinRadius { .. } => {
-                // Test passed - expected this error type
-                println!("Got expected NoStationWithinRadius error due to impossible filter.");
-            }
-            // This might occur if the station query *did* return stations (e.g., if filtering logic changes)
-            // but the subsequent data fetch failed.
-            MeteostatError::NoDataFoundForNearbyStations { .. } => {
-                // Test passed - also an acceptable error type in this scenario
-                println!("Got NoDataFoundForNearbyStations error - filter might have passed but fetch failed.");
-            }
-            _ => panic!(
-                "Expected NoStationWithinRadius or NoDataFoundForNearbyStations error, got {err:?}"
-            ),
-        }
+        assert!(
+            matches!(err, MeteostatError::NoDataFoundForNearbyStations { .. }),
+            "Expected NoDataFoundForNearbyStations, got {err:?}"
+        );
 
         Ok(())
     }

@@ -36,8 +36,8 @@ pub enum LocateStationError {
     #[error("Data download or decompression failed")]
     DownloadIo(#[from] std::io::Error),
 
-    #[error("Failed to parse JSON data")]
-    JsonParse(#[from] serde_json::Error),
+    #[error("Failed to parse stations.parquet")]
+    Polars(#[from] polars::error::PolarsError),
 
     // Covers errors joining tokio blocking tasks
     #[error("Background task failed to complete")]

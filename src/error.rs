@@ -25,6 +25,9 @@ pub enum MeteostatError {
     #[error("Failed to delete cache '{0}'")]
     CacheDeletionError(PathBuf, #[source] std::io::Error),
 
+    #[error("Failed to migrate cache directory '{0}'")]
+    CacheMigration(PathBuf, #[source] std::io::Error),
+
     #[error("No {granularity} data found for datetime: {datetime} and position: {latitude}, {longitude}.")]
     NoDataFound {
         datetime: String,
@@ -51,9 +54,9 @@ pub enum MeteostatError {
     #[error("Could not interpret parameter as date(time).")]
     DateParsingError,
 
-    #[error("Cannot get single climate row from just one date.")]
-    ClimateSingleDateError,
-
     #[error("Expected a single row DataFrame, but found {actual} rows.")]
     ExpectedSingleRow { actual: usize },
+
+    #[error("Invalid year range {start}..{end}: start must not be after end")]
+    InvalidYearRange { start: i32, end: i32 },
 }

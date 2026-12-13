@@ -8,7 +8,7 @@ fmt:
     cargo fmt --all
 
 clippy:
-    cargo clippy -
+    cargo clippy --all-features --tests --benches -- -D warnings -D clippy::all -D clippy::pedantic -D clippy::nursery
 
 # --- Misc:
 

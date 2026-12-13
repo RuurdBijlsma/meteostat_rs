@@ -15,6 +15,7 @@ async fn main() -> Result<(), MeteostatError> {
     let hourly_vec = client
         .hourly()
         .location(LatLon(52.0836403, 5.1257283))
+        .year(2023)
         .call()
         .await?
         .get_for_period(period)?

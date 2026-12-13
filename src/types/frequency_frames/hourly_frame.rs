@@ -16,8 +16,6 @@ pub struct Hourly {
     pub datetime: DateTime<Utc>, // Non-optional, assuming we only collect valid rows
     /// Air temperature in Celsius.
     pub temperature: Option<f64>,
-    /// Dew point in Celsius.
-    pub dew_point: Option<f64>,
     /// Relative humidity in percent.
     pub relative_humidity: Option<i32>,
     /// Precipitation amount (usually in mm).
@@ -34,6 +32,8 @@ pub struct Hourly {
     pub pressure: Option<f64>,
     /// Sunshine duration in minutes.
     pub sunshine_minutes: Option<i32>,
+    /// Cloud cover in oktas (0-8).
+    pub cloud_cover: Option<i32>,
     /// Weather condition code mapped to an enum.
     pub condition: Option<WeatherCondition>,
 }
@@ -391,7 +391,6 @@ impl HourlyLazyFrame {
         // --- Get required columns as Series ---
         let dt_series = df.column("datetime")?;
         let temp_series = df.column("temp")?;
-        let dwpt_series = df.column("dwpt")?;
         let rhum_series = df.column("rhum")?; // Integer type
         let prcp_series = df.column("prcp")?;
         let snow_series = df.column("snow")?; // Integer type
@@ -400,13 +399,13 @@ impl HourlyLazyFrame {
         let wpgt_series = df.column("wpgt")?;
         let pres_series = df.column("pres")?;
         let tsun_series = df.column("tsun")?; // Integer type
+        let cldc_series = df.column("cldc")?; // Integer type
         let coco_series = df.column("coco")?; // Integer type (weather code)
 
         // --- Get ChunkedArrays (handle potential type variations if needed) ---
         // We assume default types here. Add specific casting if Polars reads differently.
         let dt_ca = dt_series.datetime()?; // ChronoNaiveDateTimeChunked - expects NaiveDateTime
         let temp_ca = temp_series.f64()?;
-        let dwpt_ca = dwpt_series.f64()?;
         let rhum_ca = rhum_series.i64()?; // Read as i64 initially
         let prcp_ca = prcp_series.f64()?;
         let snow_ca = snow_series.i64()?; // Read as i64 initially
@@ -415,6 +414,7 @@ impl HourlyLazyFrame {
         let wpgt_ca = wpgt_series.f64()?;
         let pres_ca = pres_series.f64()?;
         let tsun_ca = tsun_series.i64()?; // Read as i64 initially
+        let cldc_ca = cldc_series.i64()?; // Read as i64 initially
         let coco_ca = coco_series.i64()?; // Read as i64 initially
 
         let mut hourly_vec = Vec::with_capacity(df.height());
@@ -443,7 +443,6 @@ impl HourlyLazyFrame {
             let hourly_record = Hourly {
                 datetime: datetime_utc,
                 temperature: temp_ca.get(i),
-                dew_point: dwpt_ca.get(i),
                 relative_humidity: rhum_ca.get(i).and_then(|v| i32::try_from(v).ok()),
                 precipitation: prcp_ca.get(i),
                 snow: snow_ca.get(i).and_then(|v| i32::try_from(v).ok()),
@@ -452,6 +451,7 @@ impl HourlyLazyFrame {
                 peak_wind_gust: wpgt_ca.get(i),
                 pressure: pres_ca.get(i),
                 sunshine_minutes: tsun_ca.get(i).and_then(|v| i32::try_from(v).ok()),
+                cloud_cover: cldc_ca.get(i).and_then(|v| i32::try_from(v).ok()),
                 condition,
             };
 
@@ -472,7 +472,12 @@ mod tests {
     // Helper to fetch hourly data for tests - uses Paris Orly ("07147")
     async fn get_test_hourly_frame() -> Result<HourlyLazyFrame, MeteostatError> {
         let client = Meteostat::new().await?;
-        client.hourly().station("07147").call().await // Paris Orly Airport
+        client
+            .hourly()
+            .station("07147")
+            .year_range(2020, 2023)
+            .call()
+            .await // Paris Orly Airport
     }
 
     fn ms_to_datetime(ms: i64) -> NaiveDateTime {
@@ -485,8 +490,8 @@ mod tests {
 
         // Expected columns for hourly data (subset for testing)
         let expected_cols = [
-            "datetime", "temp", "dwpt", "rhum", "prcp", "wspd", "pres", "coco",
-        ]; // Added coco
+            "datetime", "temp", "rhum", "prcp", "wspd", "pres", "coco", "cldc",
+        ];
 
         let df = hourly_lazy.frame.limit(1).collect()?; // Collect small sample
         let actual_cols = df.get_column_names();
@@ -712,17 +717,18 @@ mod tests {
             assert!(first_record.datetime <= end_dt);
             // Example check on a field (temp might be None, check definition)
             assert!(first_record.temperature.is_some() || first_record.temperature.is_none());
-            // Check condition mapping (might be None)
-            if let Some(code_i64) = hourly_lazy
+            // Check condition mapping against the same record's `coco` code.
+            let code = hourly_lazy
                 .frame
-                .limit(1)
+                .filter(col("datetime").eq(lit(first_record.datetime.timestamp_millis())))
                 .collect()?
                 .column("coco")?
                 .i64()?
-                .get(0)
-            {
-                assert_eq!(first_record.condition, WeatherCondition::from_i64(code_i64));
-            }
+                .get(0);
+            assert_eq!(
+                first_record.condition,
+                code.and_then(WeatherCondition::from_i64)
+            );
         }
         Ok(())
     }

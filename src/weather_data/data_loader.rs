@@ -6,9 +6,9 @@ use futures_util::TryStreamExt;
 use polars::frame::DataFrame;
 use polars::prelude::*;
 use reqwest::Client;
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
 use tokio::{fs, task};
@@ -26,6 +26,34 @@ impl WeatherDataLoader {
         Self {
             cache_dir: cache_dir.to_path_buf(),
             download_client,
+        }
+    }
+
+    /// Returns the v2 download URL for one station/frequency/year.
+    pub(crate) fn url(frequency: Frequency, station: &str, year: Option<i32>) -> String {
+        match frequency {
+            Frequency::Hourly | Frequency::Daily => format!(
+                "https://data.meteostat.net/{}/{}/{}.csv.gz",
+                frequency,
+                year.expect("year required for hourly/daily"),
+                station
+            ),
+            Frequency::Monthly => {
+                format!("https://data.meteostat.net/monthly/{station}.csv.gz")
+            }
+        }
+    }
+
+    /// Returns the parquet cache file name for one station/frequency/year.
+    pub(crate) fn cache_file(frequency: Frequency, station: &str, year: Option<i32>) -> String {
+        match frequency {
+            Frequency::Hourly | Frequency::Daily => format!(
+                "{}-{}-{}.parquet",
+                frequency,
+                station,
+                year.expect("year required for hourly/daily")
+            ),
+            Frequency::Monthly => format!("monthly-{station}.parquet"),
         }
     }
 
@@ -49,8 +77,9 @@ impl WeatherDataLoader {
         &self,
         station: &str,
         frequency: Frequency,
+        year: Option<i32>,
     ) -> Result<Option<DateTime<Utc>>, WeatherDataError> {
-        let cache_filename = format!("{}{}.parquet", frequency.cache_file_prefix(), station);
+        let cache_filename = Self::cache_file(frequency, station, year);
         let parquet_path = self.cache_dir.join(&cache_filename);
 
         match fs::metadata(&parquet_path).await {
@@ -83,15 +112,16 @@ impl WeatherDataLoader {
         &self,
         data_type: Frequency,
         station: &str,
+        year: Option<i32>,
     ) -> Result<LazyFrame, WeatherDataError> {
-        let cache_filename = format!("{}{}.parquet", data_type.cache_file_prefix(), station);
+        let cache_filename = Self::cache_file(data_type, station, year);
         let parquet_path = self.cache_dir.join(&cache_filename);
 
         if fs::metadata(&parquet_path).await.is_err() {
             let station_id = station.to_string();
 
-            let raw_bytes = self.download(data_type, &station_id).await?;
-            let df = Self::csv_to_dataframe(raw_bytes, &station_id, data_type).await?;
+            let raw_bytes = self.download(data_type, &station_id, year).await?;
+            let df = Self::csv_to_dataframe(raw_bytes, &station_id, data_type, year).await?;
 
             fs::create_dir_all(&self.cache_dir)
                 .await
@@ -113,12 +143,9 @@ impl WeatherDataLoader {
         &self,
         data_type: Frequency,
         station: &str,
+        year: Option<i32>,
     ) -> Result<Vec<u8>, WeatherDataError> {
-        let url = format!(
-            "https://bulk.meteostat.net/v2/{}/{}.csv.gz",
-            data_type.path_segment(),
-            station
-        );
+        let url = Self::url(data_type, station, year);
 
         let response = self
             .download_client
@@ -130,15 +157,23 @@ impl WeatherDataLoader {
         let response = match response.error_for_status() {
             Ok(resp) => resp,
             Err(e) => {
-                return Err(if let Some(status) = e.status() {
-                    WeatherDataError::HttpStatus {
-                        url,
-                        status,
-                        source: e,
+                return if let Some(status) = e.status() {
+                    if status == reqwest::StatusCode::NOT_FOUND {
+                        Err(WeatherDataError::NoData {
+                            station: station.to_string(),
+                            frequency: data_type,
+                            year,
+                        })
+                    } else {
+                        Err(WeatherDataError::HttpStatus {
+                            url,
+                            status,
+                            source: e,
+                        })
                     }
                 } else {
-                    WeatherDataError::NetworkRequest(url, e)
-                });
+                    Err(WeatherDataError::NetworkRequest(url, e))
+                };
             }
         };
 
@@ -154,155 +189,115 @@ impl WeatherDataLoader {
         Ok(decompressed)
     }
 
-    /// Parses raw CSV bytes (without header) into a `DataFrame` using a blocking task.
-    /// Assigns correct column names and casts columns to appropriate data types based on Frequency.
+    /// Canonicalises a v2 CSV (with header) into the schema the frame wrappers read.
     async fn csv_to_dataframe(
         bytes: Vec<u8>,
         station: &str,
         data_type: Frequency,
+        year: Option<i32>,
     ) -> Result<DataFrame, WeatherDataError> {
         let station_owned = station.to_string();
 
         task::spawn_blocking(move || {
-            // Build the schema.
-            let schema = match data_type {
-                Frequency::Hourly => Schema::from_iter(vec![
-                    Field::new("date".into(), DataType::String),
-                    Field::new("hour".into(), DataType::Int64),
-                    Field::new("temp".into(), DataType::Float64),
-                    Field::new("dwpt".into(), DataType::Float64),
-                    Field::new("rhum".into(), DataType::Float64), // Parse as Float64, cast later
-                    Field::new("prcp".into(), DataType::Float64),
-                    Field::new("snow".into(), DataType::Float64), // Parse as Float64, cast later
-                    Field::new("wdir".into(), DataType::Float64), // Parse as Float64, cast later
-                    Field::new("wspd".into(), DataType::Float64),
-                    Field::new("wpgt".into(), DataType::Float64),
-                    Field::new("pres".into(), DataType::Float64),
-                    Field::new("tsun".into(), DataType::Float64), // Parse as Float64, cast later
-                    Field::new("coco".into(), DataType::Float64), // Parse as Float64, cast later
-                ]),
-                Frequency::Daily => Schema::from_iter(vec![
-                    Field::new("date".into(), DataType::String),
-                    Field::new("tavg".into(), DataType::Float64),
-                    Field::new("tmin".into(), DataType::Float64),
-                    Field::new("tmax".into(), DataType::Float64),
-                    Field::new("prcp".into(), DataType::Float64),
-                    Field::new("snow".into(), DataType::Float64), // Parse as Float64, cast later
-                    Field::new("wdir".into(), DataType::Float64), // Parse as Float64, cast later
-                    Field::new("wspd".into(), DataType::Float64),
-                    Field::new("wpgt".into(), DataType::Float64),
-                    Field::new("pres".into(), DataType::Float64),
-                    Field::new("tsun".into(), DataType::Float64), // Parse as Float64, cast later
-                ]),
-                Frequency::Monthly => Schema::from_iter(vec![
-                    Field::new("year".into(), DataType::Int64),
-                    Field::new("month".into(), DataType::Int64),
-                    Field::new("tavg".into(), DataType::Float64),
-                    Field::new("tmin".into(), DataType::Float64),
-                    Field::new("tmax".into(), DataType::Float64),
-                    Field::new("prcp".into(), DataType::Float64),
-                    Field::new("wspd".into(), DataType::Float64),
-                    Field::new("pres".into(), DataType::Float64),
-                    Field::new("tsun".into(), DataType::Float64), // Parse as Float64, cast later
-                ]),
-                Frequency::Climate => Schema::from_iter(vec![
-                    Field::new("start_year".into(), DataType::Int64),
-                    Field::new("end_year".into(), DataType::Int64),
-                    Field::new("month".into(), DataType::Int64),
-                    Field::new("tmin".into(), DataType::Float64),
-                    Field::new("tmax".into(), DataType::Float64),
-                    Field::new("prcp".into(), DataType::Float64),
-                    Field::new("wspd".into(), DataType::Float64),
-                    Field::new("pres".into(), DataType::Float64),
-                    Field::new("tsun".into(), DataType::Float64), // Parse as Float64, cast later
-                ]),
-            };
-            let schema_len = schema.len();
-            let schema_ref: SchemaRef = Arc::new(schema);
-
-            // Read the initial DataFrame directly from memory with schema
-            let df = CsvReadOptions::default()
-                .with_has_header(false)
-                .with_schema(Some(schema_ref))
-                .into_reader_with_file_handle(Cursor::new(bytes))
-                .finish()
-                .map_err(|e| WeatherDataError::CsvReadPolars {
-                    station: station_owned.clone(),
-                    source: e,
-                })?;
-
-            if df.width() != schema_len {
-                return Err(WeatherDataError::SchemaMismatch {
-                    station: station_owned,
-                    data_type,
-                    expected: schema_len,
-                    found: df.width(),
-                });
-            }
-
-            // --- Type Casting and Pre-computation ---
-            let mut lazy_df = df.lazy();
-
-            // Common strptime options
-            let date_options = StrptimeOptions {
-                format: Some("%Y-%m-%d".into()),
-                strict: false,
-                exact: true,
-                cache: true,
-            };
-
-            // Apply type parsing and cast float representations back to native i64
-            lazy_df = match data_type {
-                Frequency::Hourly => {
-                    lazy_df.with_columns([
-                        // Create datetime first from string date and i64 hour
-                        (col("date")
-                            .str()
-                            .strptime(DataType::Date, date_options, lit("raise"))
-                            .cast(DataType::Datetime(TimeUnit::Milliseconds, None))
-                            + duration(DurationArgs::new().with_hours(col("hour"))))
-                        .alias("datetime"),
-                        // Safely cast numeric float formats to Int64
-                        col("rhum").cast(DataType::Int64),
-                        col("snow").cast(DataType::Int64),
-                        col("wdir").cast(DataType::Int64),
-                        col("tsun").cast(DataType::Int64),
-                        col("coco").cast(DataType::Int64),
-                    ])
-                }
-                Frequency::Daily => {
-                    lazy_df.with_columns([
-                        // Parse date string to Date type
-                        col("date")
-                            .str()
-                            .strptime(DataType::Date, date_options, lit("raise"))
-                            .alias("date"),
-                        // Safely cast numeric float formats to Int64
-                        col("snow").cast(DataType::Int64),
-                        col("wdir").cast(DataType::Int64),
-                        col("tsun").cast(DataType::Int64),
-                    ])
-                }
-                Frequency::Monthly | Frequency::Climate => {
-                    lazy_df.with_columns([
-                        // Safely cast numeric float formats to Int64
-                        col("tsun").cast(DataType::Int64),
-                    ])
-                }
-            };
-
-            // Collect the lazy frame to apply transformations and handle potential errors
-            let typed_df =
-                lazy_df
-                    .collect()
-                    .map_err(|e| WeatherDataError::ColumnOperationError {
-                        station: station_owned.clone(),
-                        source: e,
-                    })?;
-
-            Ok(typed_df)
+            Self::canonicalise_csv(&bytes, data_type).map_err(|source| WeatherDataError::CsvParse {
+                station: station_owned,
+                frequency: data_type,
+                year,
+                source,
+            })
         })
         .await?
+    }
+
+    /// Projects a header-bearing v2 CSV onto the canonical columns.
+    ///
+    /// Headers vary per station: missing columns become nulls, renames are
+    /// applied (`snwd`->`snow`, daily/monthly `temp`->`tavg`) and every
+    /// `*_source` column is dropped.
+    fn canonicalise_csv(bytes: &[u8], frequency: Frequency) -> Result<DataFrame, PolarsError> {
+        let df = CsvReadOptions::default()
+            .with_has_header(true)
+            .into_reader_with_file_handle(Cursor::new(bytes.to_vec()))
+            .finish()?;
+
+        let columns: HashSet<&str> = df
+            .get_column_names()
+            .into_iter()
+            .map(PlSmallStr::as_str)
+            .collect();
+        let field = |source: &str, target: &str, dtype: DataType| {
+            if columns.contains(source) {
+                col(source).cast(dtype).alias(target)
+            } else {
+                lit(NULL).cast(dtype).alias(target)
+            }
+        };
+
+        let mut exprs = Vec::new();
+        match frequency {
+            Frequency::Hourly => {
+                exprs.push(
+                    datetime(
+                        DatetimeArgs::new(col("year"), col("month"), col("day"))
+                            .with_hour(col("hour"))
+                            .with_time_unit(TimeUnit::Milliseconds),
+                    )
+                    .alias("datetime"),
+                );
+                exprs.extend([
+                    field("temp", "temp", DataType::Float64),
+                    field("rhum", "rhum", DataType::Int64),
+                    field("prcp", "prcp", DataType::Float64),
+                    field("snwd", "snow", DataType::Int64),
+                    field("wdir", "wdir", DataType::Int64),
+                    field("wspd", "wspd", DataType::Float64),
+                    field("wpgt", "wpgt", DataType::Float64),
+                    field("pres", "pres", DataType::Float64),
+                    field("tsun", "tsun", DataType::Int64),
+                    field("cldc", "cldc", DataType::Int64),
+                    field("coco", "coco", DataType::Int64),
+                ]);
+            }
+            Frequency::Daily => {
+                exprs.push(
+                    datetime(
+                        DatetimeArgs::new(col("year"), col("month"), col("day"))
+                            .with_time_unit(TimeUnit::Milliseconds),
+                    )
+                    .cast(DataType::Date)
+                    .alias("date"),
+                );
+                exprs.extend([
+                    field("temp", "tavg", DataType::Float64),
+                    field("tmin", "tmin", DataType::Float64),
+                    field("tmax", "tmax", DataType::Float64),
+                    field("rhum", "rhum", DataType::Int64),
+                    field("prcp", "prcp", DataType::Float64),
+                    field("snwd", "snow", DataType::Int64),
+                    field("wspd", "wspd", DataType::Float64),
+                    field("wpgt", "wpgt", DataType::Float64),
+                    field("pres", "pres", DataType::Float64),
+                    field("tsun", "tsun", DataType::Int64),
+                    field("cldc", "cldc", DataType::Int64),
+                ]);
+            }
+            Frequency::Monthly => {
+                exprs.extend([
+                    field("year", "year", DataType::Int64),
+                    field("month", "month", DataType::Int64),
+                    field("temp", "tavg", DataType::Float64),
+                    field("tmin", "tmin", DataType::Float64),
+                    field("tmax", "tmax", DataType::Float64),
+                    field("txmn", "txmn", DataType::Float64),
+                    field("txmx", "txmx", DataType::Float64),
+                    field("prcp", "prcp", DataType::Float64),
+                    field("pres", "pres", DataType::Float64),
+                    field("tsun", "tsun", DataType::Int64),
+                ]);
+            }
+        }
+
+        df.lazy().select(exprs).collect()
     }
 
     /// Writes a `DataFrame` to a Parquet file atomically using a temporary file.
@@ -340,5 +335,158 @@ impl WeatherDataLoader {
         })
         .await??;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_targets_per_year_endpoints() {
+        assert_eq!(
+            WeatherDataLoader::url(Frequency::Hourly, "10637", Some(2023)),
+            "https://data.meteostat.net/hourly/2023/10637.csv.gz"
+        );
+        assert_eq!(
+            WeatherDataLoader::url(Frequency::Daily, "10637", Some(2023)),
+            "https://data.meteostat.net/daily/2023/10637.csv.gz"
+        );
+        assert_eq!(
+            WeatherDataLoader::url(Frequency::Monthly, "10637", None),
+            "https://data.meteostat.net/monthly/10637.csv.gz"
+        );
+    }
+
+    #[test]
+    fn cache_file_includes_year_for_hourly_and_daily() {
+        assert_eq!(
+            WeatherDataLoader::cache_file(Frequency::Hourly, "10637", Some(2023)),
+            "hourly-10637-2023.parquet"
+        );
+        assert_eq!(
+            WeatherDataLoader::cache_file(Frequency::Daily, "10637", Some(2023)),
+            "daily-10637-2023.parquet"
+        );
+        assert_eq!(
+            WeatherDataLoader::cache_file(Frequency::Monthly, "10637", None),
+            "monthly-10637.parquet"
+        );
+    }
+
+    use chrono::{NaiveDate, TimeZone, Utc};
+
+    fn names(df: &DataFrame) -> Vec<String> {
+        df.get_column_names()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn f64_at(df: &DataFrame, name: &str) -> Option<f64> {
+        df.column(name).unwrap().f64().unwrap().get(0)
+    }
+
+    fn i64_at(df: &DataFrame, name: &str) -> Option<i64> {
+        df.column(name).unwrap().i64().unwrap().get(0)
+    }
+
+    #[test]
+    fn hourly_csv_uses_canonical_columns() {
+        let csv = b"year,month,day,hour,temp,temp_source,rhum,prcp,snwd,wdir,wspd,wpgt,pres,tsun,cldc,coco\n\
+2023,10,26,0,12.5,nasa,81,0.0,0,220,10.1,17.0,1017.4,0,7,4\n";
+        let df = WeatherDataLoader::canonicalise_csv(csv, Frequency::Hourly).unwrap();
+
+        assert_eq!(
+            names(&df),
+            vec![
+                "datetime", "temp", "rhum", "prcp", "snow", "wdir", "wspd", "wpgt", "pres", "tsun",
+                "cldc", "coco"
+            ]
+        );
+
+        let millis = Utc
+            .with_ymd_and_hms(2023, 10, 26, 0, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            df.column("datetime")
+                .unwrap()
+                .datetime()
+                .unwrap()
+                .phys
+                .get(0),
+            Some(millis)
+        );
+        assert_eq!(f64_at(&df, "temp"), Some(12.5));
+        assert_eq!(i64_at(&df, "rhum"), Some(81));
+        assert_eq!(i64_at(&df, "snow"), Some(0));
+        assert_eq!(i64_at(&df, "wdir"), Some(220));
+        assert_eq!(i64_at(&df, "tsun"), Some(0));
+        assert_eq!(i64_at(&df, "cldc"), Some(7));
+        assert_eq!(i64_at(&df, "coco"), Some(4));
+    }
+
+    #[test]
+    fn hourly_missing_optional_columns_become_nulls() {
+        let csv = b"year,month,day,hour,temp,rhum\n2023,10,26,1,11.0,80\n";
+        let df = WeatherDataLoader::canonicalise_csv(csv, Frequency::Hourly).unwrap();
+
+        assert_eq!(f64_at(&df, "temp"), Some(11.0));
+        assert_eq!(i64_at(&df, "snow"), None);
+        assert_eq!(i64_at(&df, "wdir"), None);
+        assert_eq!(f64_at(&df, "wpgt"), None);
+        assert_eq!(i64_at(&df, "tsun"), None);
+    }
+
+    #[test]
+    fn daily_csv_renames_temp_and_parses_date() {
+        let csv = b"year,month,day,temp,tmin,tmax,rhum,prcp,wspd,wpgt,pres,cldc\n\
+2023,1,1,12.0,8.1,15.1,76,0.0,11.5,37.1,1019.6,7\n";
+        let df = WeatherDataLoader::canonicalise_csv(csv, Frequency::Daily).unwrap();
+
+        let columns = names(&df);
+        assert_eq!(
+            columns,
+            vec![
+                "date", "tavg", "tmin", "tmax", "rhum", "prcp", "snow", "wspd", "wpgt", "pres",
+                "tsun", "cldc"
+            ]
+        );
+        assert!(!columns.iter().any(|name| name == "wdir"));
+
+        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        let days = i32::try_from((NaiveDate::from_ymd_opt(2023, 1, 1).unwrap() - epoch).num_days())
+            .unwrap();
+        assert_eq!(
+            df.column("date").unwrap().date().unwrap().phys.get(0),
+            Some(days)
+        );
+        assert_eq!(f64_at(&df, "tavg"), Some(12.0));
+        assert_eq!(i64_at(&df, "rhum"), Some(76));
+        assert_eq!(i64_at(&df, "cldc"), Some(7));
+        assert_eq!(i64_at(&df, "snow"), None);
+        assert_eq!(i64_at(&df, "tsun"), None);
+    }
+
+    #[test]
+    fn monthly_csv_keeps_absolute_extremes() {
+        let csv = b"year,month,temp,tmin,tmax,txmn,txmx,prcp,pres\n\
+2023,7,20.4,14.1,26.1,8.9,35.2,80.0,1013.0\n";
+        let df = WeatherDataLoader::canonicalise_csv(csv, Frequency::Monthly).unwrap();
+
+        let columns = names(&df);
+        assert_eq!(
+            columns,
+            vec!["year", "month", "tavg", "tmin", "tmax", "txmn", "txmx", "prcp", "pres", "tsun"]
+        );
+        assert!(!columns.iter().any(|name| name == "wspd"));
+
+        assert_eq!(i64_at(&df, "year"), Some(2023));
+        assert_eq!(i64_at(&df, "month"), Some(7));
+        assert_eq!(f64_at(&df, "tavg"), Some(20.4));
+        assert_eq!(f64_at(&df, "txmn"), Some(8.9));
+        assert_eq!(f64_at(&df, "txmx"), Some(35.2));
+        assert_eq!(i64_at(&df, "tsun"), None);
     }
 }

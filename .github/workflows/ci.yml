@@ -25,11 +25,11 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      # Install and cache system dependencies
+      # Install and cache the native build dependency for zstd
       - name: Cache and install system dependencies
         uses: awalsh128/cache-apt-pkgs-action@v1
         with:
-          packages: libfontconfig1-dev pkg-config
+          packages: pkg-config
           version: 1.0
 
       - name: Check formatting
@@ -42,9 +42,9 @@ jobs:
       # Run Clippy
       - name: Run Clippy
         run: |
-          cargo clippy --all-features -- \
-          -D warnings -W clippy::pedantic \
-          -W clippy::nursery
+          cargo clippy --all-features --tests --benches -- \
+          -D warnings -D clippy::all \
+          -D clippy::pedantic -D clippy::nursery
 
       # Run tests
       - name: Run tests

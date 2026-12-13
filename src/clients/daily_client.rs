@@ -4,7 +4,8 @@
 //! allowing the user to specify the data source (station ID or location) before
 //! executing the request to fetch daily aggregated data.
 
-use crate::{DailyLazyFrame, Frequency, LatLon, Meteostat, MeteostatError, RequiredData};
+use crate::meteostat::resolve_years;
+use crate::{DailyLazyFrame, Frequency, LatLon, Meteostat, MeteostatError};
 use bon::bon;
 
 /// A client builder specifically for fetching daily weather data.
@@ -36,9 +37,8 @@ impl<'a> DailyClient<'a> {
     /// Initiates a builder to fetch daily weather data for a specific weather station ID.
     ///
     /// This method sets the target station ID for the request.
-    /// You can optionally specify `.required_data(RequiredData)` to apply an inventory filter,
-    /// ensuring the station is suitable based on its reported data availability (e.g.,
-    /// requiring data for a specific year using `RequiredData::FullYear(2023)`).
+    /// You can optionally select the data with `.year(y)` or `.year_range(start, end)`.
+    /// Without either, the current UTC year is fetched.
     ///
     /// Finally, call `.call().await` on the resulting builder object to execute the
     /// data fetch.
@@ -50,47 +50,31 @@ impl<'a> DailyClient<'a> {
     ///
     /// # Optional Builder Methods
     ///
-    /// * `.required_data(RequiredData)`: Filters the request based on the station's
-    ///   advertised data inventory. This is useful for ensuring the station is likely
-    ///   to have the data you need before attempting the potentially costly download.
-    ///   For example, `RequiredData::FullYear(2023)` would check if the station inventory
-    ///   indicates daily data for the full year 2023. If the filter isn't met, the fetch
-    ///   might fail early or return an error. Defaults to `None` (no inventory pre-filtering).
-    ///
-    /// # Returns
-    ///
-    /// After calling `.call().await`, returns a `Result` containing a [`DailyLazyFrame`]
-    /// on success. This lazy frame holds all available daily data for the station, which
-    /// can then be further filtered (e.g., by date range) or collected. Returns a
-    /// [`MeteostatError`] if the data cannot be fetched or if the `required_data`
-    /// filter is not met according to the station inventory.
+    /// * `.year(i32)`: Fetch one calendar year. Defaults to the current UTC year.
+    /// * `.year_range(i32, i32)`: Fetch an inclusive year range; wins over `.year()`.
     ///
     /// # Errors
     ///
-    /// Can return:
-    /// *   [`MeteostatError::WeatherData`]: If fetching or parsing the underlying data file fails
-    ///     (e.g., network error, file not found, CSV parse error).
-    /// *   Could also potentially return an error related to unmet `required_data` criteria
-    ///     if the inventory check fails before attempting the fetch (depends on internal logic).
+    /// Can return [`MeteostatError::WeatherData`] if fetching or parsing the underlying
+    /// data file fails (e.g., network error, file not found, CSV parse error), and
+    /// [`MeteostatError::InvalidYearRange`] if the range is reversed.
     ///
     /// # Example
     ///
     /// ```no_run
-    /// # use meteostat::{Meteostat, MeteostatError, Year, RequiredData};
+    /// # use meteostat::{Meteostat, MeteostatError, Year};
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), MeteostatError> {
     /// let client = Meteostat::new().await?;
     /// let station_id = "06240"; // Amsterdam Schiphol
     ///
-    /// // Fetch daily data for the specified station, requiring inventory to show data for 2023
     /// let daily_lazy = client
     ///     .daily()
     ///     .station(station_id)             // Required: Start builder with station ID
-    ///     .required_data(RequiredData::FullYear(2023)) // Optional: Filter by inventory
+    ///     .year(2023)                      // Optional: Defaults to the current UTC year
     ///     .call()                          // Required: Execute the fetch
     ///     .await?;                         // -> Result<DailyLazyFrame, MeteostatError>
     ///
-    /// // Filter the result for a specific year (even if already filtered by inventory) and collect
     /// let daily_2023_df = daily_lazy.get_for_period(Year(2023))?.frame.collect()?;
     /// println!("Daily data for station {} in 2023:\n{}", station_id, daily_2023_df.head(Some(5)));
     /// # Ok(())
@@ -101,14 +85,16 @@ impl<'a> DailyClient<'a> {
     pub async fn build_station(
         &self,
         #[builder(start_fn)] station: &str,
-        required_data: Option<RequiredData>,
+        year: Option<i32>,
+        #[builder(with = |start: i32, end: i32| (start, end))] year_range: Option<(i32, i32)>,
     ) -> Result<DailyLazyFrame, MeteostatError> {
+        let years = resolve_years(year, year_range, true)?;
         // Internal call to the main client's data fetching logic for a specific station
         let frame = self
             .client
             .data_from_station()
             .station(station)
-            .maybe_required_data(required_data)
+            .maybe_years(years)
             .frequency(Frequency::Daily)
             .call()
             .await?;
@@ -116,53 +102,44 @@ impl<'a> DailyClient<'a> {
         Ok(DailyLazyFrame::new(frame))
     }
 
-    /// Initiates a request to fetch daily weather data for the nearest suitable station to a given location.
+    /// Initiates a request to fetch daily weather data for the nearest suitable
+    /// station to a given location.
     ///
-    /// This method starts a builder pattern. You must provide the location.
-    /// You can optionally specify:
+    /// You must provide the location. You can optionally specify:
     /// *   `.max_distance_km(f64)`: Maximum search radius (default: 50.0 km).
-    /// *   `.station_limit(usize)`: Max number of candidate stations to *consider* (default: 1). It will return data for the *first* successful one found.
-    /// *   `.required_data(RequiredData)`: Filter candidate stations based on their reported data inventory (e.g., `RequiredData::FullYear(2023)`).
-    ///
-    /// Finally, call `.call().await` on the builder to execute the search and data fetch.
+    /// *   `.station_limit(usize)`: Max number of candidate stations to *consider*
+    ///     (default: 3).
+    /// *   `.year(i32)`: Fetch one calendar year (default: current UTC year).
+    /// *   `.year_range(i32, i32)`: Fetch an inclusive year range; wins over `.year()`.
     ///
     /// # Arguments (Initial Builder Method)
     ///
     /// * `coordinate` - The [`LatLon`] representing the geographical point of interest.
     ///
-    /// # Returns
-    ///
-    /// After calling `.call().await`, returns a `Result` containing a [`DailyLazyFrame`]
-    /// for the nearest suitable station found, or a [`MeteostatError`] if no suitable station
-    /// is found within the radius or if data fetching fails for all candidates.
-    ///
     /// # Errors
     ///
     /// Can return:
-    /// *   [`MeteostatError::NoStationWithinRadius`]: If the initial station search finds no candidates matching the criteria.
-    /// *   [`MeteostatError::NoDataFoundForNearbyStations`]: If candidate stations were found, but fetching daily data failed for all attempted stations.
+    /// *   [`MeteostatError::NoStationWithinRadius`]: If the initial station search finds no candidates.
+    /// *   [`MeteostatError::NoDataFoundForNearbyStations`]: If candidate stations were found, but fetching failed for all.
     /// *   [`MeteostatError::LocateStation`]: If the underlying station search mechanism fails.
-    /// *   [`MeteostatError::WeatherData`]: Encapsulated within `NoDataFoundForNearbyStations` if fetching fails for a candidate.
     ///
     /// # Example
     ///
     /// ```no_run
-    /// use meteostat::{Meteostat, MeteostatError, LatLon, Year, RequiredData, Frequency};
+    /// use meteostat::{Meteostat, MeteostatError, LatLon, Year};
     ///
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), MeteostatError> {
     /// let client = Meteostat::new().await?;
     /// let berlin_center = LatLon(52.52, 13.40);
     ///
-    /// // Fetch daily data near Berlin for 2023, ensuring the station reported *any* daily data.
     /// let daily_lazy = client
     ///     .daily()
     ///     .location(berlin_center)      // Required: Start builder with location
-    ///     .required_data(RequiredData::Any) // Optional: Filter candidates
+    ///     .year(2023)                   // Optional: Defaults to the current UTC year
     ///     .call()                       // Required: Execute the search & fetch
     ///     .await?;                      // -> Result<DailyLazyFrame, MeteostatError>
     ///
-    /// // Filter the resulting frame for the specific year and collect
     /// let daily_2023_df = daily_lazy.get_for_period(Year(2023))?.frame.collect()?;
     ///
     /// println!("Daily data near {:?} for 2023:\n{}", berlin_center, daily_2023_df.head(Some(5)));
@@ -176,8 +153,10 @@ impl<'a> DailyClient<'a> {
         #[builder(start_fn)] coordinate: LatLon, // The required LatLon arg for the 'location' start fn
         max_distance_km: Option<f64>,            // Optional builder arg
         station_limit: Option<usize>,            // Optional builder arg
-        required_data: Option<RequiredData>,     // Optional builder arg
+        year: Option<i32>,                       // Optional builder arg
+        #[builder(with = |start: i32, end: i32| (start, end))] year_range: Option<(i32, i32)>, // Optional builder arg
     ) -> Result<DailyLazyFrame, MeteostatError> {
+        let years = resolve_years(year, year_range, true)?;
         // Internal call to the main client's data fetching logic for a location
         let frame = self
             .client
@@ -185,7 +164,7 @@ impl<'a> DailyClient<'a> {
             .location(coordinate) // Pass the location
             .maybe_max_distance_km(max_distance_km) // Pass optional distance
             .maybe_station_limit(station_limit) // Pass optional station limit
-            .maybe_required_data(required_data) // Pass optional inventory requirement
+            .maybe_years(years) // Pass optional year selection
             .frequency(Frequency::Daily) // Specify we want daily data
             .call() // Execute the internal builder
             .await?;
@@ -211,9 +190,9 @@ mod tests {
         let data = client
             .daily()
             .station("06240") // Schiphol
+            .year(2023)
             .call()
             .await?
-            .get_for_period(Year(2023))?
             .frame
             .collect()?;
         assert!(data.height() > 0, "Expected some daily data for 2023");
@@ -226,16 +205,13 @@ mod tests {
         let data = client
             .daily()
             .station("06240") // Schiphol
-            .required_data(RequiredData::FullYear(2023))
+            .year(2023)
             .call()
             .await?
-            .get_for_period(Year(2023))? // Still filter the result frame
+            .get_for_period(Year(2023))?
             .frame
             .collect()?;
-        assert!(
-            data.height() > 300,
-            "Expected >300 days of data for 2023 after inventory filter"
-        );
+        assert!(data.height() > 300, "Expected >300 days of data for 2023");
         Ok(())
     }
 
@@ -245,6 +221,7 @@ mod tests {
         let data = client
             .daily()
             .station("06240") // Schiphol
+            .year(2023)
             .call()
             .await?
             .get_at(NaiveDate::from_ymd_opt(2023, 7, 15).unwrap())? // Use Day, Month, Year or NaiveDate
@@ -260,6 +237,7 @@ mod tests {
         let data = client
             .daily()
             .location(berlin_location())
+            .year(2023)
             .call() // Call finishes the builder
             .await?
             .get_for_period(Year(2023))?

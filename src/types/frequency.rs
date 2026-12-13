@@ -1,7 +1,5 @@
-//! Defines types related to the frequency of Meteostat data and requirements
-//! for checking station data availability (inventory).
+//! Defines the time frequency of Meteostat weather data.
 
-use chrono::NaiveDate;
 use std::fmt;
 
 /// Represents the time frequency or granularity of Meteostat weather data.
@@ -16,8 +14,6 @@ pub enum Frequency {
     Daily,
     /// Aggregated or summarized data for each month.
     Monthly,
-    /// Long-term climate normals, usually calculated over a 30-year period (e.g., 1991-2020) for each month.
-    Climate,
 }
 
 impl Frequency {
@@ -26,12 +22,7 @@ impl Frequency {
             Self::Hourly => "hourly",
             Self::Daily => "daily",
             Self::Monthly => "monthly",
-            Self::Climate => "normals",
         }
-    }
-
-    pub(crate) fn cache_file_prefix(self) -> String {
-        format!("{}-", self.path_segment())
     }
 }
 
@@ -48,63 +39,5 @@ impl Frequency {
 impl fmt::Display for Frequency {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.path_segment())
-    }
-}
-
-/// Specifies the criteria for checking if a weather station has the necessary
-/// data inventory when searching for stations (e.g., using [`crate::Meteostat::find_stations`]).
-///
-/// This is used within an [`crate::InventoryRequest`] to filter stations based on
-/// their reported data availability ranges. Note that these checks rely on the
-/// station metadata provided by Meteostat and don't guarantee that *every single datapoint*
-/// within a reported range actually exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RequiredData {
-    /// Checks only if the station's metadata indicates *any* data coverage
-    /// (i.e., start and end dates/years are listed) for the requested [`Frequency`].
-    /// This is the least restrictive check.
-    ///
-    /// **Example Use:** Find stations that have *ever* reported hourly data,
-    /// regardless of the specific time period.
-    Any,
-
-    /// Checks if the station's reported data availability range includes a specific `NaiveDate`.
-    /// Applicable primarily for [`Frequency::Daily`] and [`Frequency::Hourly`].
-    ///
-    /// **Example Use:** Find stations that reported daily data on 2023-10-26.
-    SpecificDate(NaiveDate),
-
-    /// Checks if the station's reported data availability range fully encompasses
-    /// the specified date range (inclusive start, inclusive end). Applicable primarily
-    /// for [`Frequency::Daily`] and [`Frequency::Hourly`].
-    ///
-    /// **Example Use:** Find stations that have daily data covering the entire period
-    /// from 2023-01-01 to 2023-12-31.
-    DateRange {
-        /// The required start date (inclusive).
-        start: NaiveDate,
-        /// The required end date (inclusive).
-        end: NaiveDate,
-    },
-
-    /// Checks if the station's reported data availability range covers the entire
-    /// specified calendar year. This is conceptually shorthand for a `DateRange`
-    /// covering January 1st to December 31st of that year. Applicable for
-    /// [`Frequency::Daily`] and [`Frequency::Hourly`], and can also be used conceptually
-    /// for [`Frequency::Monthly`] (checking if the year is within the monthly start/end years).
-    ///
-    /// **Example Use:** Find stations reporting daily data for the full year 2022.
-    FullYear(i32),
-}
-
-impl RequiredData {
-    #[allow(dead_code)]
-    pub(crate) const fn get_end_date(&self) -> Option<NaiveDate> {
-        match self {
-            Self::Any => None,
-            Self::SpecificDate(date) => Some(*date),
-            Self::DateRange { start: _, end } => Some(*end),
-            Self::FullYear(year) => NaiveDate::from_ymd_opt(*year, 12, 31),
-        }
     }
 }
