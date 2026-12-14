@@ -1,5 +1,5 @@
 use chrono::{NaiveDate, TimeZone, Utc};
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use meteostat::{LatLon, Meteostat, Year};
 use std::hint::black_box;
 use tokio::runtime::Runtime;

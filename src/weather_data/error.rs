@@ -79,7 +79,9 @@ pub enum WeatherDataError {
     #[error("Required column '{0}' not found in DataFrame")]
     ColumnNotFound(String, #[source] PolarsError),
 
-    #[error("CSV column count ({found}) does not match schema length ({expected}) for {data_type} data for station {station}")]
+    #[error(
+        "CSV column count ({found}) does not match schema length ({expected}) for {data_type} data for station {station}"
+    )]
     SchemaMismatch {
         station: String,
         data_type: Frequency,
