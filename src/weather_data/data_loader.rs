@@ -478,7 +478,9 @@ mod tests {
         let columns = names(&df);
         assert_eq!(
             columns,
-            vec!["year", "month", "tavg", "tmin", "tmax", "txmn", "txmx", "prcp", "pres", "tsun"]
+            vec![
+                "year", "month", "tavg", "tmin", "tmax", "txmn", "txmx", "prcp", "pres", "tsun"
+            ]
         );
         assert!(!columns.iter().any(|name| name == "wspd"));
 

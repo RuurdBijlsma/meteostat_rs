@@ -28,6 +28,8 @@ Access yesterday's temperatures or discover weather from centuries ago, directly
   years. Monthly requests take the same filters as an output filter.
 * **Find Nearby Stations:** Search for stations near coordinates using `client.find_stations()`, optionally filtering by
   distance.
+* **Observation at a Point in Time:** `client.hourly().at(latlon, datetime)` returns the nearest station's observation
+  for that hour, falling back to the next nearest station when the closest one has no row for it.
 * **Multiple Frequencies:**
     * [Hourly](https://dev.meteostat.net/api/stations/hourly.html)
     * [Daily](https://dev.meteostat.net/api/stations/daily.html)

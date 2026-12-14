@@ -6,7 +6,7 @@ use crate::types::traits::any::any_datetime::AnyDateTime;
 use crate::types::traits::period::datetime_period::DateTimePeriod;
 use crate::{MeteostatError, WeatherCondition};
 use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Timelike, Utc};
-use polars::prelude::{col, lit, DataFrame, Expr, LazyFrame};
+use polars::prelude::{DataFrame, Expr, LazyFrame, col, lit};
 use serde::{Deserialize, Serialize};
 
 /// Represents a row of hourly weather data, suitable for collecting results.
@@ -523,9 +523,11 @@ mod tests {
         if df.height() > 0 {
             println!("Found {} hours with temp < 0.0", df.height());
             let temp_series = df.column("temp")?.f64()?;
-            assert!(temp_series
-                .iter()
-                .all(|opt_temp| opt_temp.is_none_or(|t| t < 0.0)));
+            assert!(
+                temp_series
+                    .iter()
+                    .all(|opt_temp| opt_temp.is_none_or(|t| t < 0.0))
+            );
         } else {
             println!("No hours found with temp < 0.0 in the test data subset.");
         }
@@ -749,8 +751,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_collect_hourly_single_row_fail_multiple_rows(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_collect_hourly_single_row_fail_multiple_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
         let hourly_lazy = get_test_hourly_frame().await?;
         // Use a range that will definitely yield multiple rows
         let start_dt = Utc.with_ymd_and_hms(2022, 3, 3, 0, 0, 0).unwrap();
@@ -774,8 +776,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_collect_hourly_single_row_fail_zero_rows(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_collect_hourly_single_row_fail_zero_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
         let hourly_lazy = get_test_hourly_frame().await?;
         // Use a date without data
         let future_dt = Utc.with_ymd_and_hms(1820, 1, 1, 12, 0, 0).unwrap();

@@ -4,7 +4,7 @@
 //! different types of weather data (hourly, daily, monthly)
 //! either by station ID or by geographical location.
 
-use crate::stations::locate_station::{StationLocator, RKYV_CACHE_FILE_NAME};
+use crate::stations::locate_station::{RKYV_CACHE_FILE_NAME, StationLocator};
 use crate::types::station::StationWithDistance;
 use crate::utils::{ensure_cache_dir_exists, get_cache_dir, migrate_cache};
 use crate::weather_data::frame_fetcher::{FrameFetcher, YearSpan};

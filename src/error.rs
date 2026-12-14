@@ -28,7 +28,9 @@ pub enum MeteostatError {
     #[error("Failed to migrate cache directory '{0}'")]
     CacheMigration(PathBuf, #[source] std::io::Error),
 
-    #[error("No {granularity} data found for datetime: {datetime} and position: {latitude}, {longitude}.")]
+    #[error(
+        "No {granularity} data found for datetime: {datetime} and position: {latitude}, {longitude}."
+    )]
     NoDataFound {
         datetime: String,
         latitude: f64,
@@ -39,7 +41,9 @@ pub enum MeteostatError {
     #[error("No station within radius: {radius} km, at position {lat}, {lon}")]
     NoStationWithinRadius { radius: f64, lat: f64, lon: f64 },
 
-    #[error("Tried {stations_tried} stations near ({lat}, {lon}) within {radius} km, but failed to fetch data. Last error: {last_error:?}")]
+    #[error(
+        "Tried {stations_tried} stations near ({lat}, {lon}) within {radius} km, but failed to fetch data. Last error: {last_error:?}"
+    )]
     NoDataFoundForNearbyStations {
         radius: f64,
         lat: f64,

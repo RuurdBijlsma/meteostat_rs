@@ -1,6 +1,6 @@
 use crate::stations::error::LocateStationError;
 use crate::types::station::Station;
-use haversine::{distance, Location as HaversineLocation, Units};
+use haversine::{Location as HaversineLocation, Units, distance};
 use polars::prelude::*;
 use reqwest::Client;
 use rstar::RTree;

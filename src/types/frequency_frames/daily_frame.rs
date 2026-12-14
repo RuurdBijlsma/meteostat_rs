@@ -2,11 +2,11 @@
 
 //! Contains the `DailyLazyFrame` structure for handling lazy operations on Meteostat daily weather data.
 
+use crate::MeteostatError;
 use crate::types::traits::any::any_date::AnyDate;
 use crate::types::traits::period::date_period::DatePeriod;
-use crate::MeteostatError;
 use chrono::{Duration, NaiveDate};
-use polars::prelude::{col, lit, DataFrame, Expr, LazyFrame};
+use polars::prelude::{DataFrame, Expr, LazyFrame, col, lit};
 use serde::{Deserialize, Serialize};
 
 /// Represents a row of daily weather data, suitable for collecting results.
@@ -480,9 +480,11 @@ mod tests {
         if df.height() > 0 {
             println!("Found {} days with tavg > 25.0", df.height());
             let temp_series = df.column("tavg")?.f64()?;
-            assert!(temp_series
-                .iter()
-                .all(|opt_temp| opt_temp.is_none_or(|t| t > 25.0)));
+            assert!(
+                temp_series
+                    .iter()
+                    .all(|opt_temp| opt_temp.is_none_or(|t| t > 25.0))
+            );
         } else {
             println!("No days found with tavg > 25.0 in the test data subset.");
             // This is acceptable if the station/period doesn't have such days
@@ -696,8 +698,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_collect_daily_single_row_fail_multiple_rows(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_collect_daily_single_row_fail_multiple_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
         let daily_lazy = get_test_daily_frame().await?;
         // Use a range that will definitely yield multiple rows
         let start_date = NaiveDate::from_ymd_opt(2022, 4, 1).unwrap();

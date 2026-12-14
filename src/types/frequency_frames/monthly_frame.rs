@@ -2,10 +2,10 @@
 
 //! Contains the `MonthlyLazyFrame` structure for handling lazy operations on Meteostat monthly weather data.
 
+use crate::MeteostatError;
 use crate::types::traits::any::any_month::AnyMonth;
 use crate::types::traits::period::month_period::MonthPeriod;
-use crate::MeteostatError;
-use polars::prelude::{col, lit, DataFrame, Expr, LazyFrame};
+use polars::prelude::{DataFrame, Expr, LazyFrame, col, lit};
 use serde::{Deserialize, Serialize};
 
 /// Represents a row of monthly weather data, suitable for collecting results.
@@ -483,9 +483,11 @@ mod tests {
         if df.height() > 0 {
             println!("Found {} months with tavg > 20.0", df.height());
             let temp_series = df.column("tavg")?.f64()?;
-            assert!(temp_series
-                .iter()
-                .all(|opt_temp| opt_temp.is_none_or(|t| t > 20.0)));
+            assert!(
+                temp_series
+                    .iter()
+                    .all(|opt_temp| opt_temp.is_none_or(|t| t > 20.0))
+            );
         } else {
             println!("No months found with tavg > 20.0 in the test data subset.");
         }
@@ -605,9 +607,11 @@ mod tests {
         // Verify all records are from the target year if any exist
         if df.height() > 0 {
             let year_series = df.column("year")?.i64()?;
-            assert!(year_series
-                .iter()
-                .all(|opt_year| opt_year.unwrap() == i64::from(target_year.get())));
+            assert!(
+                year_series
+                    .iter()
+                    .all(|opt_year| opt_year.unwrap() == i64::from(target_year.get()))
+            );
 
             // If exactly 12, verify months are 1 through 12
             if df.height() == 12 {
@@ -638,8 +642,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_monthly_frame_chaining_period_and_filter(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_monthly_frame_chaining_period_and_filter()
+    -> Result<(), Box<dyn std::error::Error>> {
         let monthly_lazy = get_test_monthly_frame().await?;
         let target_year = Year(2016);
 
@@ -731,8 +735,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_collect_monthly_single_row_fail_multiple_rows(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_collect_monthly_single_row_fail_multiple_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
         let monthly_lazy = get_test_monthly_frame().await?;
         // Use a range that will yield multiple rows (a full year)
         let target_year = Year(2020);
@@ -756,8 +760,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_collect_monthly_single_row_fail_zero_rows(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_collect_monthly_single_row_fail_zero_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
         let monthly_lazy = get_test_monthly_frame().await?;
         // Use a month without data (far past)
         let ancient_month = Month::new(6, 1850);

@@ -2,8 +2,8 @@ use crate::types::frequency::Frequency;
 use crate::weather_data::data_loader::WeatherDataLoader;
 use crate::weather_data::error::WeatherDataError;
 use chrono::{DateTime, Datelike, Utc};
-use polars::prelude::{col, concat, lit, LazyFrame, UnionArgs};
-use std::collections::{hash_map::Entry, HashMap};
+use polars::prelude::{LazyFrame, UnionArgs, col, concat, lit};
+use std::collections::{HashMap, hash_map::Entry};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -58,19 +58,15 @@ impl FrameFetcher {
             .map_err(|e| WeatherDataError::CacheDeletionError(self.cache_folder.clone(), e))?
         {
             let file_path = entry.path();
-            if file_path.is_file() {
-                if let Some(extension) = file_path.extension() {
-                    if extension == OsStr::new("parquet") {
-                        match tokio::fs::remove_file(&file_path).await {
-                            Ok(()) => {}
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => {} // Ignore if already gone
-                            Err(e) => {
-                                return Err(WeatherDataError::CacheDeletionError(
-                                    file_path.clone(),
-                                    e,
-                                ))
-                            }
-                        }
+            if file_path.is_file()
+                && let Some(extension) = file_path.extension()
+                && extension == OsStr::new("parquet")
+            {
+                match tokio::fs::remove_file(&file_path).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {} // Ignore if already gone
+                    Err(e) => {
+                        return Err(WeatherDataError::CacheDeletionError(file_path.clone(), e));
                     }
                 }
             }
@@ -114,7 +110,7 @@ impl FrameFetcher {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => {
-                        return Err(WeatherDataError::CacheDeletionError(file_path.clone(), e))
+                        return Err(WeatherDataError::CacheDeletionError(file_path.clone(), e));
                     }
                 }
             }
@@ -278,7 +274,7 @@ fn is_stale(
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use polars::prelude::{df, DataFrame, ParquetWriter};
+    use polars::prelude::{DataFrame, ParquetWriter, df};
     use tempfile::tempdir;
 
     fn write_parquet(dir: &Path, name: &str, df: &mut DataFrame) {

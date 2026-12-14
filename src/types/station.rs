@@ -2,7 +2,7 @@
 
 use crate::LatLon;
 use rkyv::{Archive, Deserialize as ArchiveDeserialize, Serialize as ArchiveSerialize};
-use rstar::{PointDistance, RTreeObject, AABB};
+use rstar::{AABB, PointDistance, RTreeObject};
 use serde::{Deserialize, Serialize};
 
 /// Links a station with a distance to a point.
