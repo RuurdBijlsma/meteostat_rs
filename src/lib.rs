@@ -18,6 +18,9 @@
 //!     and download only those years. Monthly requests use the same filters on the output.
 //! *   **Find Nearby Stations:** Search for stations near coordinates using `client.find_stations()`,
 //!     optionally filtering by distance.
+//! *   **Observation at a Point in Time:** `client.hourly().at(latlon, datetime)` returns the
+//!     nearest station's observation for that hour, falling back to the next nearest station when
+//!     the closest one has no row for it.
 //! *   **Multiple Frequencies:** Supports Hourly, Daily, and Monthly data.
 //! *   **Efficient Data Handling:** Returns data as wrappers around Polars `LazyFrame`s
 //!     (e.g., [`HourlyLazyFrame`]), allowing for powerful, memory-efficient filtering
