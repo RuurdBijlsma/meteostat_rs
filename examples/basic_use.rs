@@ -2,9 +2,15 @@ use chrono::{Datelike, TimeZone, Utc};
 use meteostat::{LatLon, Meteostat, MeteostatError};
 use std::env;
 
-#[tokio::main]
-async fn main() -> Result<(), MeteostatError> {
+fn main() -> Result<(), MeteostatError> {
     configure_polars_display();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), MeteostatError> {
     let client = Meteostat::new().await?;
     let datetime = Utc.with_ymd_and_hms(2025, 1, 10, 14, 15, 0).unwrap();
 
@@ -24,8 +30,8 @@ async fn main() -> Result<(), MeteostatError> {
 }
 
 fn configure_polars_display() {
-    // SAFETY: runs at the start of `main` before any weather work; nothing
-    // else reads the environment concurrently at this point.
+    // SAFETY: called from `main` before the Tokio runtime starts, so no other
+    // threads are alive to read the environment concurrently.
     unsafe {
         // show every column
         env::set_var("POLARS_FMT_MAX_COLS", "-1");
