@@ -24,8 +24,12 @@ async fn main() -> Result<(), MeteostatError> {
 }
 
 fn configure_polars_display() {
-    // show every column
-    env::set_var("POLARS_FMT_MAX_COLS", "-1");
-    // show 20 rows
-    env::set_var("POLARS_FMT_MAX_ROWS", "20");
+    // SAFETY: runs at the start of `main` before any weather work; nothing
+    // else reads the environment concurrently at this point.
+    unsafe {
+        // show every column
+        env::set_var("POLARS_FMT_MAX_COLS", "-1");
+        // show 20 rows
+        env::set_var("POLARS_FMT_MAX_ROWS", "20");
+    }
 }
